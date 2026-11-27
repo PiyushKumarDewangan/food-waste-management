@@ -1,22 +1,5 @@
 import { useState, useEffect } from 'react'
-import {
-  Truck,
-  MapPin,
-  Clock,
-  CheckCircle2,
-  AlertCircle,
-  Phone,
-  User,
-  Bike,
-  Navigation,
-  FileCheck,
-  X,
-  Radio,
-  ExternalLink,
-  ChevronRight,
-  ShieldCheck,
-  Search,
-} from 'lucide-react'
+import { CheckCircle2, X } from 'lucide-react'
 import { adminService, MOCK_EXCHANGES } from '../../services/adminService'
 import LiveTrackingMap from '../../components/common/LiveTrackingMap'
 
@@ -33,11 +16,10 @@ export default function AdminDeliveries() {
   const [receiptModalData, setReceiptModalData] = useState(null)
   const [liveTrackExchange, setLiveTrackExchange] = useState(null)
   const [toastMessage, setToastMessage] = useState(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
 
   const loadData = async () => {
     try {
-      setLoading(true)
       const [deliveriesData, volunteersData] = await Promise.all([
         adminService.getDeliveries(),
         adminService.getAvailableVolunteers()
@@ -63,6 +45,7 @@ export default function AdminDeliveries() {
   }
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     loadData()
   }, [])
 
@@ -75,6 +58,7 @@ export default function AdminDeliveries() {
       setToastMessage(`✓ ${volunteer.name} successfully assigned to exchange!`)
       loadData()
     } catch (err) {
+      console.warn('Backend volunteer assignment error, using optimistic update:', err)
       // Optimistic update
       setExchanges((prev) =>
         prev.map((ex) =>
@@ -189,8 +173,8 @@ export default function AdminDeliveries() {
               <p className="text-xs text-gray-500">Live handoff and delivery progress</p>
             </div>
             <div className="flex items-center space-x-1.5 bg-emerald-50 text-[#2E7D32] px-3 py-1 rounded-full text-xs font-bold">
-              <span className="w-2 h-2 rounded-full bg-[#2E7D32] animate-pulse" />
-              <span>Live updates</span>
+              <span className={`w-2 h-2 rounded-full bg-[#2E7D32] ${loading ? 'animate-ping' : 'animate-pulse'}`} />
+              <span>{loading ? 'Updating...' : 'Live updates'}</span>
             </div>
           </div>
 
