@@ -103,7 +103,7 @@ export default function AdminDeliveries() {
       {/* ======================= HEADER & VIEW TOGGLE ======================= */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl sm:text-2xl font-bold text-[#1F2937] tracking-tight">
+          <h2 className="text-xl sm:text-2xl font-bold text-ink tracking-tight">
             Requests & Live Logistics
           </h2>
           <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
@@ -117,7 +117,7 @@ export default function AdminDeliveries() {
             onClick={() => setViewMode('pipeline')}
             className={`text-xs font-bold transition-all ${
               viewMode === 'pipeline'
-                ? 'text-[#2E7D32] border-b-2 border-[#2E7D32] pb-0.5'
+                ? 'text-primary border-b-2 border-primary pb-0.5'
                 : 'text-gray-500 hover:text-gray-800'
             }`}
           >
@@ -127,7 +127,7 @@ export default function AdminDeliveries() {
             onClick={() => setViewMode('map')}
             className={`text-xs font-bold flex items-center space-x-1 transition-all ${
               viewMode === 'map'
-                ? 'text-[#2E7D32] border-b-2 border-[#2E7D32] pb-0.5'
+                ? 'text-primary border-b-2 border-primary pb-0.5'
                 : 'text-gray-500 hover:text-gray-800'
             }`}
           >
@@ -145,13 +145,13 @@ export default function AdminDeliveries() {
         </div>
 
         <div className="flex items-center space-x-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#1565C0]" />
+          <span className="w-2.5 h-2.5 rounded-full bg-rx-blue" />
           <span className="text-xs text-gray-600 font-medium">In Transit</span>
           <span className="text-sm font-bold text-gray-900 ml-1">{inTransitCount}</span>
         </div>
 
         <div className="flex items-center space-x-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#2E7D32]" />
+          <span className="w-2.5 h-2.5 rounded-full bg-primary" />
           <span className="text-xs text-gray-600 font-medium">Completed</span>
           <span className="text-sm font-bold text-gray-900 ml-1">{completedCount}</span>
         </div>
@@ -169,11 +169,11 @@ export default function AdminDeliveries() {
           {/* Section Subheader */}
           <div className="p-5 border-b border-gray-100 flex items-center justify-between">
             <div>
-              <h3 className="text-base font-bold text-[#1F2937]">Active Exchanges Pipeline</h3>
+              <h3 className="text-base font-bold text-ink">Active Exchanges Pipeline</h3>
               <p className="text-xs text-gray-500">Live handoff and delivery progress</p>
             </div>
-            <div className="flex items-center space-x-1.5 bg-emerald-50 text-[#2E7D32] px-3 py-1 rounded-full text-xs font-bold">
-              <span className={`w-2 h-2 rounded-full bg-[#2E7D32] ${loading ? 'animate-ping' : 'animate-pulse'}`} />
+            <div className="flex items-center space-x-1.5 bg-emerald-50 text-primary px-3 py-1 rounded-full text-xs font-bold">
+              <span className={`w-2 h-2 rounded-full bg-primary ${loading ? 'animate-ping' : 'animate-pulse'}`} />
               <span>{loading ? 'Updating...' : 'Live updates'}</span>
             </div>
           </div>
@@ -195,7 +195,7 @@ export default function AdminDeliveries() {
                 {exchanges.map((ex) => (
                   <tr key={ex.id} className="hover:bg-gray-50/70 transition-colors">
                     {/* ID */}
-                    <td className="py-3.5 px-5 font-bold text-[#2E7D32] font-mono">{ex.id}</td>
+                    <td className="py-3.5 px-5 font-bold text-primary font-mono">{ex.id}</td>
 
                     {/* Donor */}
                     <td className="py-3.5 px-4">
@@ -234,10 +234,10 @@ export default function AdminDeliveries() {
                       <span
                         className={`font-bold ${
                           ex.deliveryStage === 'In Transit'
-                            ? 'text-[#1565C0]'
+                            ? 'text-rx-blue'
                             : ex.deliveryStage === 'Delivered'
-                            ? 'text-[#2E7D32]'
-                            : 'text-[#E65100]'
+                            ? 'text-primary'
+                            : 'text-rx-orange'
                         }`}
                       >
                         {ex.deliveryStage}
@@ -253,7 +253,7 @@ export default function AdminDeliveries() {
                               setLiveTrackExchange(ex)
                               setViewMode('map')
                             }}
-                            className="px-3 py-1 rounded-lg border border-blue-300 text-[#1565C0] hover:bg-blue-50 font-semibold text-xs transition-colors"
+                            className="px-3 py-1 rounded-lg border border-blue-300 text-rx-blue hover:bg-blue-50 font-semibold text-xs transition-colors"
                           >
                             Live Track
                           </button>
@@ -267,7 +267,7 @@ export default function AdminDeliveries() {
                       ) : ex.deliveryStage === 'Pending Volunteer' ? (
                         <button
                           onClick={() => setAssigningExchange(ex)}
-                          className="px-3.5 py-1.5 rounded-lg bg-[#2E7D32] hover:bg-[#1B5E20] text-white text-xs font-bold shadow-2xs transition-colors"
+                          className="px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primary-dark text-white text-xs font-bold shadow-2xs transition-colors"
                         >
                           Assign Volunteer
                         </button>
@@ -291,14 +291,14 @@ export default function AdminDeliveries() {
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6 space-y-4">
           <div className="flex items-center justify-between pb-2 border-b border-gray-100">
             <div>
-              <h3 className="text-base font-bold text-[#1F2937]">Live Logistics & Transit Map</h3>
+              <h3 className="text-base font-bold text-ink">Live Logistics & Transit Map</h3>
               <p className="text-xs text-gray-500">
                 Real-time routing for donor, receiver, and volunteer courier
               </p>
             </div>
             <button
               onClick={() => setViewMode('pipeline')}
-              className="text-xs font-bold text-[#2E7D32] hover:underline"
+              className="text-xs font-bold text-primary hover:underline"
             >
               &larr; Back to Pipeline Table
             </button>
@@ -316,7 +316,7 @@ export default function AdminDeliveries() {
                     onClick={() => setLiveTrackExchange(ex)}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                       isSelected
-                        ? 'bg-[#2E7D32] text-white shadow-2xs'
+                        ? 'bg-primary text-white shadow-2xs'
                         : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                     }`}
                   >
@@ -376,7 +376,7 @@ export default function AdminDeliveries() {
                   className="p-3 bg-gray-50 rounded-xl border border-gray-200/80 flex items-center justify-between hover:bg-emerald-50/60 transition-colors"
                 >
                   <div className="flex items-center space-x-3">
-                    <div className="w-8 h-8 rounded-full bg-emerald-100 text-[#2E7D32] flex items-center justify-center font-bold text-xs">
+                    <div className="w-8 h-8 rounded-full bg-emerald-100 text-primary flex items-center justify-center font-bold text-xs">
                       {v.name.slice(0, 2).toUpperCase()}
                     </div>
                     <div>
@@ -389,7 +389,7 @@ export default function AdminDeliveries() {
 
                   <button
                     onClick={() => handleAssignVolunteer(assigningExchange, v)}
-                    className="px-3 py-1.5 bg-[#2E7D32] hover:bg-[#1B5E20] text-white text-xs font-bold rounded-lg shadow-2xs"
+                    className="px-3 py-1.5 bg-primary hover:bg-primary-dark text-white text-xs font-bold rounded-lg shadow-2xs"
                   >
                     Assign
                   </button>
@@ -437,7 +437,7 @@ export default function AdminDeliveries() {
               </div>
 
               {contactModalData.volunteer && (
-                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-[#2E7D32]">
+                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-primary">
                   <span className="font-bold block">Assigned Volunteer:</span>
                   <p className="font-bold">{contactModalData.volunteer?.name}</p>
                   <p className="font-mono">{contactModalData.volunteer?.phone}</p>
@@ -461,7 +461,7 @@ export default function AdminDeliveries() {
       {receiptModalData && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in">
           <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-gray-200 text-center">
-            <div className="w-12 h-12 rounded-full bg-emerald-100 text-[#2E7D32] mx-auto flex items-center justify-center mb-2">
+            <div className="w-12 h-12 rounded-full bg-emerald-100 text-primary mx-auto flex items-center justify-center mb-2">
               <CheckCircle2 className="w-6 h-6" />
             </div>
             <h3 className="text-base font-bold text-gray-900">Delivery Handoff Receipt</h3>
@@ -480,7 +480,7 @@ export default function AdminDeliveries() {
               </div>
               <div className="flex justify-between">
                 <span className="text-gray-500">Verified OTP:</span>
-                <span className="font-mono font-bold text-[#2E7D32]">{receiptModalData.deliveryCode || receiptModalData.pickupCode || '849-210'}</span>
+                <span className="font-mono font-bold text-primary">{receiptModalData.deliveryCode || receiptModalData.pickupCode || '849-210'}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-gray-500">Status:</span>
@@ -491,7 +491,7 @@ export default function AdminDeliveries() {
             <div className="mt-6">
               <button
                 onClick={() => setReceiptModalData(null)}
-                className="w-full py-2.5 bg-[#2E7D32] hover:bg-[#1B5E20] text-white font-bold text-xs rounded-xl"
+                className="w-full py-2.5 bg-primary hover:bg-primary-dark text-white font-bold text-xs rounded-xl"
               >
                 Done
               </button>
@@ -502,7 +502,7 @@ export default function AdminDeliveries() {
 
       {/* Toast Feedback */}
       {toastMessage && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-[#1F2937] text-white text-xs font-semibold px-5 py-3 rounded-full shadow-xl animate-in fade-in">
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-ink text-white text-xs font-semibold px-5 py-3 rounded-full shadow-xl animate-in fade-in">
           {toastMessage}
         </div>
       )}
