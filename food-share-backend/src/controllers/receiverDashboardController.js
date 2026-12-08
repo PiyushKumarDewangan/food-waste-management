@@ -9,10 +9,56 @@ import { Exchange } from '../models/Exchange.js'
 import { OrderIssue } from '../models/OrderIssue.js'
 import { Notification } from '../models/Notification.js'
 import { DonorProfile } from '../models/DonorProfile.js'
+import { VolunteerProfile } from '../models/VolunteerProfile.js'
 import { syncVolunteerRating } from './volunteerController.js'
 import { createDonorNotification } from '../utils/notificationService.js'
 import { autoCancelExpiredDonationsAndExchanges } from '../utils/expiryManager.js'
-import { calculateRoadDistanceKm, geocodeAddress } from '../utils/googleMapsService.js'
+import {
+  calculateRoadDistanceKm,
+  geocodeAddress,
+  ensureAccurateProfileCoords,
+} from '../utils/googleMapsService.js'
+
+function getExchangeQuantitySummary(ex) {
+  if (!ex) return { isBasket: false, totalUnits: 1, unit: 'Servings', title: 'Food Donation' }
+  const items = Array.isArray(ex.items) ? ex.items : []
+  const isBasket = items.length > 1 || ex.isBasket === true
+
+  if (isBasket) {
+    const totalUnits = items.reduce((sum, it) => sum + (Number(it.requestedQuantity) || 1), 0)
+    return {
+      isBasket: true,
+      totalUnits,
+      unit: 'Items',
+      title: 'Combined Items',
+    }
+  }
+
+  const singleItem = items[0]
+  const qty =
+    Number(singleItem?.requestedQuantity) ||
+    Number(ex.request?.requestedQuantity) ||
+    Number(ex.donation?.initialQuantity) ||
+    Number(ex.donation?.quantity) ||
+    Number(ex.donation?.servings) ||
+    1
+  const unit =
+    singleItem?.requestedUnit ||
+    ex.request?.requestedUnit ||
+    ex.donation?.unit ||
+    'Servings'
+  const title =
+    singleItem?.title ||
+    ex.donation?.title ||
+    'Food Donation'
+
+  return {
+    isBasket: false,
+    totalUnits: qty,
+    unit,
+    title,
+  }
+}
 
 const safeCreateNotification = async (payload) => {
   try {
@@ -102,10 +148,11 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
     receiver: userId,
     status: { $in: ['completed', 'delivered'] },
     updatedAt: { $gte: sevenDaysAgo },
-  }).populate('donation')
+  }).populate('donation').populate('request', 'requestedQuantity requestedUnit')
 
   const mealsReceived = completedRecent.reduce((acc, curr) => {
-    return acc + (curr.donation?.quantity || curr.donation?.servings || 0)
+    const { totalUnits } = getExchangeQuantitySummary(curr)
+    return acc + (Number(totalUnits) || 0)
   }, 0)
 
   const inProgressStatuses = [
@@ -192,19 +239,15 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
       } else if (mostRecentExchange.status === 'completed') {
         const sixHoursAgo = new Date(Date.now() - 6 * 60 * 60 * 1000)
         if (new Date(mostRecentExchange.updatedAt) >= sixHoursAgo) {
-          const isBasket = (mostRecentExchange.items && mostRecentExchange.items.length > 1) || mostRecentExchange.isBasket
-          const totalServings = isBasket
-            ? mostRecentExchange.items.reduce((s, it) => s + (Number(it.requestedQuantity) || 1), 0)
-            : (mostRecentExchange.donation?.quantity || mostRecentExchange.donation?.servings || 30)
-          const combinedTitle = isBasket
-            ? 'Combined Items'
-            : (mostRecentExchange.donation?.title || 'Food Donation')
+          const { isBasket, totalUnits: totalServings, title: combinedTitle, unit } =
+            getExchangeQuantitySummary(mostRecentExchange)
 
           latestCompletedDelivery = {
             _id: mostRecentExchange._id,
             orderNo: mostRecentExchange.orderNo || `FD-${mostRecentExchange._id.toString().slice(-8).toUpperCase()}`,
             donationTitle: combinedTitle,
             servings: totalServings,
+            unit,
             items: mostRecentExchange.items || [],
             isBasket,
             donorName: mostRecentExchange.donation?.donorOrganization || mostRecentExchange.donor?.fullName || 'Local Donor',
@@ -259,6 +302,137 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
 
   const receiverVisibleCode = isVolunteerInTransit ? activeDelivery.deliveryCode : null
 
+  let formattedActiveDelivery = null
+  if (activeDelivery) {
+    let activeChanged = false
+    const isPrePickup = ['accepted', 'ready_for_pickup', 'searching_for_volunteer', 'volunteer_assigned'].includes(activeDelivery.status)
+
+    if (isPrePickup && activeDelivery.donor) {
+      const dProf = await DonorProfile.findOne({ user: activeDelivery.donor._id || activeDelivery.donor }).lean()
+      if (dProf?.pickupAddress && dProf.pickupAddress.trim() !== (activeDelivery.pickupAddress || '').trim()) {
+        activeDelivery.pickupAddress = dProf.pickupAddress.trim()
+        if (dProf.lat != null && dProf.lng != null) {
+          activeDelivery.pickupCoords = { lat: Number(dProf.lat), lng: Number(dProf.lng) }
+        }
+        activeChanged = true
+      }
+    }
+
+    let finalPickupCoords = activeDelivery.pickupCoords?.lat != null
+      ? activeDelivery.pickupCoords
+      : (activeDelivery.donation?.lat != null ? { lat: activeDelivery.donation.lat, lng: activeDelivery.donation.lng } : null)
+
+    if (activeDelivery.pickupAddress) {
+      const verifiedP = await ensureAccurateProfileCoords(activeDelivery.pickupAddress, finalPickupCoords?.lat, finalPickupCoords?.lng)
+      if (verifiedP && (verifiedP.updated || finalPickupCoords?.lat == null)) {
+        finalPickupCoords = { lat: verifiedP.lat, lng: verifiedP.lng }
+        activeDelivery.pickupCoords = finalPickupCoords
+        activeChanged = true
+      }
+    }
+
+    const realReceiverDropoff =
+      (profile.dropoffAddress && !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(profile.dropoffAddress.trim())
+        ? profile.dropoffAddress.trim()
+        : null) ||
+      (profile.organizationAddress && !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(profile.organizationAddress.trim())
+        ? profile.organizationAddress.trim()
+        : null)
+
+    let finalDropoffCoords = activeDelivery.dropoffCoords?.lat != null ? activeDelivery.dropoffCoords : null
+    if (realReceiverDropoff && realReceiverDropoff !== (activeDelivery.dropoffAddress || '').trim()) {
+      activeDelivery.dropoffAddress = realReceiverDropoff
+      if (profile.lat != null && profile.lng != null) {
+        finalDropoffCoords = { lat: Number(profile.lat), lng: Number(profile.lng) }
+        activeDelivery.dropoffCoords = finalDropoffCoords
+      }
+      activeChanged = true
+    } else if ((!finalDropoffCoords || finalDropoffCoords.lat == null) && profile.lat != null && profile.lng != null) {
+      finalDropoffCoords = { lat: Number(profile.lat), lng: Number(profile.lng) }
+      activeDelivery.dropoffCoords = finalDropoffCoords
+      activeChanged = true
+    }
+
+    if (activeDelivery.dropoffAddress) {
+      const verifiedD = await ensureAccurateProfileCoords(activeDelivery.dropoffAddress, finalDropoffCoords?.lat, finalDropoffCoords?.lng)
+      if (verifiedD && (verifiedD.updated || finalDropoffCoords?.lat == null)) {
+        finalDropoffCoords = { lat: verifiedD.lat, lng: verifiedD.lng }
+        activeDelivery.dropoffCoords = finalDropoffCoords
+        activeChanged = true
+      }
+    }
+
+    let finalVolunteerCoords = activeDelivery.volunteerCoords?.lat != null ? activeDelivery.volunteerCoords : null
+    let volunteerBaseCoords = null
+    let volunteerBaseAddress = ''
+
+    if (activeDelivery.volunteer) {
+      const volProf = await VolunteerProfile.findOne({ user: activeDelivery.volunteer._id || activeDelivery.volunteer }).lean()
+      if (volProf) {
+        volunteerBaseAddress = volProf.operatingNeighborhood || ''
+        if (volunteerBaseAddress) {
+          const verifiedVol = await ensureAccurateProfileCoords(volunteerBaseAddress, volProf.lat, volProf.lng)
+          if (verifiedVol) {
+            volunteerBaseCoords = { lat: verifiedVol.lat, lng: verifiedVol.lng }
+          }
+        } else if (volProf.lat != null && volProf.lng != null) {
+          volunteerBaseCoords = { lat: Number(volProf.lat), lng: Number(volProf.lng) }
+        }
+        if (volunteerBaseCoords && (!finalVolunteerCoords || finalVolunteerCoords.lat == null)) {
+          finalVolunteerCoords = { ...volunteerBaseCoords, updatedAt: new Date() }
+          activeDelivery.volunteerCoords = finalVolunteerCoords
+          activeChanged = true
+        }
+      }
+    }
+
+    if (activeChanged) {
+      await activeDelivery.save().catch(() => {})
+    }
+
+    const { isBasket, totalUnits: totalServings, title: combinedTitle, unit } =
+      getExchangeQuantitySummary(activeDelivery)
+
+    formattedActiveDelivery = {
+      _id: activeDelivery._id,
+      orderNo: activeDelivery.orderNo || `FD-${activeDelivery._id.toString().slice(-8).toUpperCase()}`,
+      donorName: activeDelivery.donation?.donorOrganization || activeDelivery.donor?.fullName || 'Spice Garden',
+      donorPhone: activeDelivery.donation?.donorPhone || activeDelivery.donor?.phone || '+91 98200 44321',
+      courierPhone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '+91 98200 44321',
+      receiverOrg: profile.organizationName || req.user.fullName || 'Receiver Organization',
+      deliveryType: activeDelivery.deliveryType || 'volunteer_delivery',
+      isDirectPickup: activeDelivery.deliveryType === 'direct_pickup',
+      deliveryCode: receiverVisibleCode,
+      handoverCode: receiverVisibleCode,
+      status: activeDelivery.status,
+      volunteerStatus: activeDelivery.volunteerStatus,
+      stage: activeDelivery.stage || (activeDelivery.status === 'in_transit' ? 4 : 3),
+      courier: (activeDelivery.volunteer || activeDelivery.volunteerInfo?.name)
+        ? {
+            name: activeDelivery.volunteerInfo?.name || activeDelivery.volunteer?.fullName || 'Assigned Courier',
+            transport: activeDelivery.volunteerInfo?.transportType || 'Volunteer Courier',
+            eta: activeDelivery.eta || '~15 minutes',
+            rating: activeDelivery.volunteerInfo?.rating || 5.0,
+            phone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '+91 98200 44321',
+            avatar: activeDelivery.volunteerInfo?.avatar || '',
+          }
+        : null,
+      donationTitle: combinedTitle,
+      servings: totalServings,
+      unit: isBasket ? 'items' : unit,
+      items: activeDelivery.items || [],
+      isBasket,
+      dropoffAddress: activeDelivery.dropoffAddress || profile.dropoffAddress,
+      pickupAddress: activeDelivery.pickupAddress,
+      pickupWindow: activeDelivery.pickupWindow || 'Flexible',
+      pickupCoords: finalPickupCoords,
+      dropoffCoords: finalDropoffCoords,
+      volunteerCoords: finalVolunteerCoords,
+      volunteerBaseCoords,
+      volunteerBaseAddress,
+    }
+  }
+
   return res.status(200).json(
     new ApiResponse(
       200,
@@ -274,51 +448,7 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
           mealsThisWeek: mealsReceived || 0,
           volunteersDeployed: volunteerAssistance || 0,
         },
-        activeDelivery: activeDelivery
-          ? (() => {
-              const isBasket = (activeDelivery.items && activeDelivery.items.length > 1) || activeDelivery.isBasket
-              const totalServings = isBasket
-                ? activeDelivery.items.reduce((s, it) => s + (Number(it.requestedQuantity) || 1), 0)
-                : (activeDelivery.donation?.quantity || activeDelivery.donation?.servings || 30)
-              const combinedTitle = isBasket
-                ? 'Combined Items'
-                : (activeDelivery.donation?.title || 'Food Donation')
-
-              return {
-                _id: activeDelivery._id,
-                orderNo: activeDelivery.orderNo || `FD-${activeDelivery._id.toString().slice(-8).toUpperCase()}`,
-                donorName: activeDelivery.donation?.donorOrganization || activeDelivery.donor?.fullName || 'Spice Garden',
-                donorPhone: activeDelivery.donation?.donorPhone || activeDelivery.donor?.phone || '+91 98200 44321',
-                courierPhone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '+91 98200 44321',
-                receiverOrg: profile.organizationName || req.user.fullName || 'Receiver Organization',
-                deliveryType: activeDelivery.deliveryType || 'volunteer_delivery',
-                isDirectPickup: activeDelivery.deliveryType === 'direct_pickup',
-                deliveryCode: receiverVisibleCode,
-                handoverCode: receiverVisibleCode,
-                status: activeDelivery.status,
-                volunteerStatus: activeDelivery.volunteerStatus,
-                stage: activeDelivery.stage || (activeDelivery.status === 'in_transit' ? 4 : 3),
-                courier: (activeDelivery.volunteer || activeDelivery.volunteerInfo?.name)
-                  ? {
-                      name: activeDelivery.volunteerInfo?.name || activeDelivery.volunteer?.fullName || 'Assigned Courier',
-                      transport: activeDelivery.volunteerInfo?.transportType || 'Volunteer Courier',
-                      eta: activeDelivery.eta || '~15 minutes',
-                      rating: activeDelivery.volunteerInfo?.rating || 5.0,
-                      phone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '+91 98200 44321',
-                      avatar: activeDelivery.volunteerInfo?.avatar || '',
-                    }
-                  : null,
-                donationTitle: combinedTitle,
-                servings: totalServings,
-                unit: isBasket ? 'items' : (activeDelivery.donation?.unit || 'Servings'),
-                items: activeDelivery.items || [],
-                isBasket,
-                dropoffAddress: activeDelivery.dropoffAddress || profile.dropoffAddress,
-                pickupAddress: activeDelivery.pickupAddress,
-                pickupWindow: activeDelivery.pickupWindow || 'Flexible',
-              }
-            })()
-          : null,
+        activeDelivery: formattedActiveDelivery,
         latestCancelledDelivery,
         latestCompletedDelivery,
         expiringSoon,
@@ -679,7 +809,7 @@ export const createFoodRequest = asyncHandler(async (req, res) => {
       title: 'Request Submitted',
       message: isBasket
         ? `Your combined request for ${validatedItems.length} items has been submitted for review.`
-        : `Your request for ${validatedItems[0].requestedQuantity} servings of ${primaryListing.title} has been submitted for review.`,
+        : `Your request for ${validatedItems[0].requestedQuantity} ${validatedItems[0].requestedUnit || 'Servings'} of ${primaryListing.title} has been submitted for review.`,
       type: 'request',
       link: '/receiver/requests',
     })
@@ -825,9 +955,24 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
   })
     .populate('donation')
     .populate('items.donation')
+    .populate('request', 'requestedQuantity requestedUnit')
     .populate('donor', 'fullName city')
     .populate('volunteer')
     .sort({ updatedAt: -1 })
+
+  const volunteerIds = exchanges
+    .filter((e) => e.volunteer)
+    .map((e) => e.volunteer._id || e.volunteer)
+  const donorIds = exchanges
+    .filter((e) => e.donor)
+    .map((e) => e.donor._id || e.donor)
+  const [volProfiles, donorProfiles, recProfile] = await Promise.all([
+    volunteerIds.length > 0 ? VolunteerProfile.find({ user: { $in: volunteerIds } }).lean() : Promise.resolve([]),
+    donorIds.length > 0 ? DonorProfile.find({ user: { $in: donorIds } }).lean() : Promise.resolve([]),
+    ReceiverProfile.findOne({ user: userId }).lean(),
+  ])
+  const volProfileMap = new Map(volProfiles.map((p) => [p.user.toString(), p]))
+  const donorProfileMap = new Map(donorProfiles.map((p) => [p.user.toString(), p]))
 
   const [inProgressCount, completedCount, cancelledCount] = await Promise.all([
     Exchange.countDocuments({
@@ -850,24 +995,114 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
       const isVolunteerCourier = ex.deliveryType === 'volunteer_delivery'
 
       let changed = false
+      const isPrePickupActive = ['accepted', 'ready_for_pickup', 'searching_for_volunteer', 'volunteer_assigned'].includes(ex.status)
+      const isAnyActive = !['completed', 'delivered', 'cancelled'].includes(ex.status)
+
+      if (isPrePickupActive && ex.donor) {
+        const dKey = (ex.donor._id || ex.donor).toString()
+        const dProf = donorProfileMap.get(dKey)
+        if (dProf?.pickupAddress && dProf.pickupAddress.trim() !== (ex.pickupAddress || '').trim()) {
+          ex.pickupAddress = dProf.pickupAddress.trim()
+          if (dProf.lat != null && dProf.lng != null) {
+            ex.pickupCoords = { lat: Number(dProf.lat), lng: Number(dProf.lng) }
+          } else {
+            ex.pickupCoords = { lat: null, lng: null }
+          }
+          changed = true
+        }
+      }
+
       let finalPickupCoords = ex.pickupCoords?.lat != null ? ex.pickupCoords : (ex.donation?.lat ? { lat: ex.donation.lat, lng: ex.donation.lng } : null)
       let finalDropoffCoords = ex.dropoffCoords?.lat != null ? ex.dropoffCoords : null
 
-      if ((!finalPickupCoords || finalPickupCoords.lat == null) && ex.pickupAddress) {
-        const geoP = await geocodeAddress(ex.pickupAddress)
-        if (geoP) {
-          finalPickupCoords = { lat: geoP.lat, lng: geoP.lng }
+      if (isAnyActive && recProfile) {
+        const realReceiverAddr =
+          (recProfile.dropoffAddress && !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(recProfile.dropoffAddress.trim())
+            ? recProfile.dropoffAddress.trim()
+            : null) ||
+          (recProfile.organizationAddress && !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(recProfile.organizationAddress.trim())
+            ? recProfile.organizationAddress.trim()
+            : null)
+
+        if (realReceiverAddr && realReceiverAddr !== (ex.dropoffAddress || '').trim()) {
+          ex.dropoffAddress = realReceiverAddr
+          if (recProfile.lat != null && recProfile.lng != null) {
+            finalDropoffCoords = { lat: Number(recProfile.lat), lng: Number(recProfile.lng) }
+            ex.dropoffCoords = finalDropoffCoords
+          } else {
+            finalDropoffCoords = null
+            ex.dropoffCoords = { lat: null, lng: null }
+          }
+          changed = true
+        } else if ((!finalDropoffCoords || finalDropoffCoords.lat == null) && recProfile.lat != null && recProfile.lng != null) {
+          finalDropoffCoords = { lat: Number(recProfile.lat), lng: Number(recProfile.lng) }
+          ex.dropoffCoords = finalDropoffCoords
+          changed = true
+        }
+      }
+
+      if (ex.pickupAddress && (isAnyActive || !finalPickupCoords || finalPickupCoords.lat == null)) {
+        const verifiedP = await ensureAccurateProfileCoords(ex.pickupAddress, finalPickupCoords?.lat, finalPickupCoords?.lng)
+        if (verifiedP && (verifiedP.updated || !finalPickupCoords || finalPickupCoords.lat == null)) {
+          finalPickupCoords = { lat: verifiedP.lat, lng: verifiedP.lng }
           ex.pickupCoords = finalPickupCoords
           changed = true
         }
       }
 
-      if ((!finalDropoffCoords || finalDropoffCoords.lat == null) && ex.dropoffAddress) {
-        const geoD = await geocodeAddress(ex.dropoffAddress)
-        if (geoD) {
-          finalDropoffCoords = { lat: geoD.lat, lng: geoD.lng }
+      if (ex.dropoffAddress && (isAnyActive || !finalDropoffCoords || finalDropoffCoords.lat == null)) {
+        const verifiedD = await ensureAccurateProfileCoords(ex.dropoffAddress, finalDropoffCoords?.lat, finalDropoffCoords?.lng)
+        if (verifiedD && (verifiedD.updated || !finalDropoffCoords || finalDropoffCoords.lat == null)) {
+          finalDropoffCoords = { lat: verifiedD.lat, lng: verifiedD.lng }
           ex.dropoffCoords = finalDropoffCoords
           changed = true
+        }
+      }
+
+      let finalVolunteerCoords = ex.volunteerCoords?.lat != null ? ex.volunteerCoords : null
+      let volunteerBaseCoords = null
+      let volunteerBaseAddress = ''
+
+      if (ex.volunteer) {
+        const volKey = (ex.volunteer._id || ex.volunteer).toString()
+        const volProf = volProfileMap.get(volKey)
+        if (volProf) {
+          volunteerBaseAddress = volProf.operatingNeighborhood || ''
+          if (volunteerBaseAddress) {
+            const verifiedVol = await ensureAccurateProfileCoords(
+              volunteerBaseAddress,
+              volProf.lat,
+              volProf.lng
+            )
+            if (verifiedVol) {
+              volunteerBaseCoords = { lat: verifiedVol.lat, lng: verifiedVol.lng }
+              if (verifiedVol.updated) {
+                VolunteerProfile.updateOne(
+                  { _id: volProf._id },
+                  { $set: { lat: verifiedVol.lat, lng: verifiedVol.lng } }
+                ).catch(() => {})
+              }
+            }
+          } else if (volProf.lat != null && volProf.lng != null) {
+            volunteerBaseCoords = { lat: Number(volProf.lat), lng: Number(volProf.lng) }
+          }
+
+          if (volunteerBaseCoords) {
+            const curVolLat = finalVolunteerCoords?.lat
+            const curVolLng = finalVolunteerCoords?.lng
+            const missingVol = curVolLat == null || curVolLng == null
+            const isStaleNearSector4 =
+              ex.status === 'volunteer_assigned' &&
+              !missingVol &&
+              calculateDistanceKm(curVolLat, curVolLng, 21.1923, 81.3585) <= 0.8 &&
+              calculateDistanceKm(volunteerBaseCoords.lat, volunteerBaseCoords.lng, 21.1923, 81.3585) > 0.8
+
+            if (missingVol || isStaleNearSector4) {
+              finalVolunteerCoords = { ...volunteerBaseCoords, updatedAt: new Date() }
+              ex.volunteerCoords = finalVolunteerCoords
+              changed = true
+            }
+          }
         }
       }
 
@@ -892,20 +1127,15 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
       }
     }
 
-    const isBasket = (ex.items && ex.items.length > 1) || ex.isBasket
-    const basketTotalUnits = isBasket
-      ? ex.items.reduce((sum, it) => sum + (Number(it.requestedQuantity) || 1), 0)
-      : (ex.donation?.quantity || ex.donation?.servings || 24)
-    const combinedTitle = isBasket
-      ? 'Combined Items'
-      : (ex.donation?.title || 'Food Donation')
+    const { isBasket, totalUnits: basketTotalUnits, unit: resolvedUnit, title: combinedTitle } =
+      getExchangeQuantitySummary(ex)
 
     return {
       _id: ex._id,
       orderNo: ex.orderNo || `FD-${ex._id.toString().slice(-8).toUpperCase()}`,
       title: combinedTitle,
       servings: basketTotalUnits,
-      unit: isBasket ? 'items' : (ex.donation?.unit || 'servings'),
+      unit: isBasket ? 'items' : resolvedUnit,
       items: ex.items || [],
       isBasket,
       donor: ex.donation?.donorOrganization || ex.donor?.fullName || 'Local Donor',
@@ -928,7 +1158,9 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
       dropoffAddress: ex.dropoffAddress || '',
       pickupCoords: finalPickupCoords,
       dropoffCoords: finalDropoffCoords,
-      volunteerCoords: ex.volunteerCoords || null,
+      volunteerCoords: finalVolunteerCoords,
+      volunteerBaseCoords,
+      volunteerBaseAddress,
       pickupWindow: ex.pickupWindow || 'Standard Window',
       handoverCode: codeForReceiver,
       deliveryCode: codeForReceiver,
@@ -1239,24 +1471,20 @@ export const getReceiverHistory = asyncHandler(async (req, res) => {
   const completedOrders = await Exchange.find(filter)
     .populate('donation')
     .populate('items.donation')
+    .populate('request', 'requestedQuantity requestedUnit')
     .populate('donor', 'fullName organizationName')
     .sort({ updatedAt: sort === 'asc' ? 1 : -1 })
 
   let formatted = completedOrders.map((ex) => {
-    const isBasket = (ex.items && ex.items.length > 1) || ex.isBasket
-    const combinedTitle = isBasket
-      ? 'Combined Items'
-      : (ex.donation?.title || 'Food Donation')
-    const totalQty = isBasket
-      ? ex.items.reduce((s, it) => s + (Number(it.requestedQuantity) || 1), 0)
-      : (ex.donation?.quantity || ex.donation?.servings || 1)
+    const { isBasket, totalUnits: totalQty, unit, title: combinedTitle } =
+      getExchangeQuantitySummary(ex)
 
     return {
       _id: ex._id,
       orderNo: ex.orderNo || `FD-${ex._id.toString().slice(-8).toUpperCase()}`,
       foodItem: combinedTitle,
       donor: ex.donation?.donorOrganization || ex.donor?.fullName || 'Local Donor',
-      qty: `${totalQty} ${isBasket ? 'Servings' : (ex.donation?.unit || 'Servings')}`,
+      qty: `${totalQty} ${isBasket ? 'Items' : unit}`,
       date: ex.deliveredAt
         ? new Date(ex.deliveredAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
         : new Date(ex.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
@@ -1298,7 +1526,7 @@ export const getReceiverHistoryStats = asyncHandler(async (req, res) => {
   const completed = await Exchange.find({
     receiver: userId,
     status: { $in: ['completed', 'delivered'] },
-  }).populate('donation')
+  }).populate('donation').populate('request', 'requestedQuantity requestedUnit')
 
   // 1. Total Meals Claimed (servings/portions claimed by the receiver)
   let totalMealsClaimed = 0
@@ -1314,7 +1542,7 @@ export const getReceiverHistoryStats = asyncHandler(async (req, res) => {
   let totalCategoryItems = 0
 
   completed.forEach((ex) => {
-    const qty = ex.donation?.quantity || ex.donation?.servings || 0
+    const { totalUnits: qty } = getExchangeQuantitySummary(ex)
     totalMealsClaimed += qty
 
     // Donor tracking
@@ -1372,19 +1600,15 @@ export const getOrderReceipt = asyncHandler(async (req, res) => {
   const order = await Exchange.findOne({ _id: req.params.id, receiver: req.user._id })
     .populate('donation')
     .populate('items.donation')
+    .populate('request', 'requestedQuantity requestedUnit')
     .populate('donor', 'fullName city')
 
   if (!order) throw new ApiError(404, 'Order not found.')
 
   const profile = await ReceiverProfile.findOne({ user: req.user._id })
 
-  const isBasket = (order.items && order.items.length > 1) || order.isBasket
-  const combinedTitle = isBasket
-    ? 'Combined Items'
-    : (order.donation?.title || 'Nutritious Meals')
-  const totalQty = isBasket
-    ? order.items.reduce((s, it) => s + (Number(it.requestedQuantity) || 1), 0)
-    : (order.donation?.quantity || order.donation?.servings || 40)
+  const { isBasket, totalUnits: totalQty, unit, title: combinedTitle } =
+    getExchangeQuantitySummary(order)
 
   const receiptData = {
     orderNo: order.orderNo || `FD-${order._id.toString().slice(-8).toUpperCase()}`,
@@ -1394,7 +1618,7 @@ export const getOrderReceipt = asyncHandler(async (req, res) => {
     receiverOrg: profile?.organizationName || req.user.fullName || 'Receiver Organization',
     receiverTaxId: profile?.taxId || '84-2948102',
     receiverAddress: profile?.dropoffAddress || req.user.city || '87 Elm Street, Downtown, CA 90210',
-    quantity: `${totalQty} servings`,
+    quantity: `${totalQty} ${isBasket ? 'Items' : unit}`,
     date: order.deliveredAt
       ? new Date(order.deliveredAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
       : new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
@@ -1448,6 +1672,16 @@ export const updateReceiverProfile = asyncHandler(async (req, res) => {
   }
 
   const cleanDropoff = dropoffAddress ? dropoffAddress.trim() : ''
+  let verifiedLat = lat != null && !isNaN(Number(lat)) ? Number(lat) : null
+  let verifiedLng = lng != null && !isNaN(Number(lng)) ? Number(lng) : null
+
+  if (cleanDropoff) {
+    const verified = await ensureAccurateProfileCoords(cleanDropoff, verifiedLat, verifiedLng)
+    if (verified) {
+      verifiedLat = verified.lat
+      verifiedLng = verified.lng
+    }
+  }
 
   const profile = await ReceiverProfile.findOneAndUpdate(
     { user: userId },
@@ -1460,8 +1694,8 @@ export const updateReceiverProfile = asyncHandler(async (req, res) => {
       organizationAddress: cleanDropoff,
       ...(about !== undefined && { about: (about || '').trim() }),
       ...(website !== undefined && { website: (website || '').trim() }),
-      ...(lat != null && !isNaN(Number(lat)) && { lat: Number(lat) }),
-      ...(lng != null && !isNaN(Number(lng)) && { lng: Number(lng) }),
+      ...(verifiedLat != null && { lat: verifiedLat }),
+      ...(verifiedLng != null && { lng: verifiedLng }),
     },
     { new: true, upsert: true }
   )
@@ -1473,17 +1707,28 @@ export const updateReceiverProfile = asyncHandler(async (req, res) => {
     ...(cleanDropoff && { address: cleanDropoff }),
   })
 
-  // Synchronize any active deliveries so volunteer tracking immediately reflects the new address & coordinates
-  if (cleanDropoff || (lat != null && lng != null)) {
+  // Synchronize any active deliveries so donor & volunteer tracking immediately reflects the new address & coordinates
+  if (cleanDropoff || (verifiedLat != null && verifiedLng != null)) {
     const updateObj = {}
     if (cleanDropoff) updateObj.dropoffAddress = cleanDropoff
-    if (lat != null && lng != null && !isNaN(Number(lat)) && !isNaN(Number(lng))) {
-      updateObj.dropoffCoords = { lat: Number(lat), lng: Number(lng) }
+    if (verifiedLat != null && verifiedLng != null) {
+      updateObj.dropoffCoords = { lat: verifiedLat, lng: verifiedLng }
     }
     await Exchange.updateMany(
       {
         receiver: userId,
-        status: { $in: ['searching_for_volunteer', 'volunteer_assigned', 'picked_up_by_volunteer', 'picked_up', 'out_for_delivery', 'in_transit'] },
+        status: {
+          $in: [
+            'accepted',
+            'ready_for_pickup',
+            'searching_for_volunteer',
+            'volunteer_assigned',
+            'picked_up_by_volunteer',
+            'picked_up',
+            'out_for_delivery',
+            'in_transit',
+          ],
+        },
       },
       { $set: updateObj }
     )

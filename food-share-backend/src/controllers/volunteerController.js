@@ -11,7 +11,11 @@ import { Notification } from '../models/Notification.js'
 import { OrderIssue } from '../models/OrderIssue.js'
 import { createDonorNotification } from '../utils/notificationService.js'
 import { autoCancelExpiredDonationsAndExchanges } from '../utils/expiryManager.js'
-import { calculateRoadDistanceKm, geocodeAddress } from '../utils/googleMapsService.js'
+import {
+  calculateRoadDistanceKm,
+  geocodeAddress,
+  ensureAccurateProfileCoords,
+} from '../utils/googleMapsService.js'
 
 const safeNotify = async (payload) => {
   try {
@@ -382,13 +386,48 @@ export const updateMyVolunteerProfile = asyncHandler(async (req, res) => {
     const clampedKm = Math.min(Math.max(1, rawKm), maxAllowed)
     profile.serviceRadius = `${clampedKm} km`
   }
-  if (operatingNeighborhood) profile.operatingNeighborhood = operatingNeighborhood
-  if (lat != null && !isNaN(Number(lat))) profile.lat = Number(lat)
-  if (lng != null && !isNaN(Number(lng))) profile.lng = Number(lng)
+  if (operatingNeighborhood !== undefined) profile.operatingNeighborhood = operatingNeighborhood.trim()
+  if (lat === null || lng === null) {
+    profile.lat = null
+    profile.lng = null
+  } else {
+    if (lat != null && !isNaN(Number(lat))) profile.lat = Number(lat)
+    if (lng != null && !isNaN(Number(lng))) profile.lng = Number(lng)
+  }
+
+  // Ensure profile coordinates match the saved operatingNeighborhood
+  if (profile.operatingNeighborhood) {
+    const verified = await ensureAccurateProfileCoords(
+      profile.operatingNeighborhood,
+      profile.lat,
+      profile.lng
+    )
+    if (verified && (verified.updated || profile.lat == null || profile.lng == null)) {
+      profile.lat = verified.lat
+      profile.lng = verified.lng
+    }
+  }
+
   if (emergencyContact !== undefined) profile.emergencyContact = emergencyContact
   if (typeof smartDispatch === 'boolean') profile.smartDispatch = smartDispatch
 
   await profile.save()
+
+  // Sync updated base location to any active pre-pickup deliveries for this volunteer
+  if (profile.lat != null && profile.lng != null) {
+    await Exchange.updateMany(
+      { volunteer: req.user._id, status: 'volunteer_assigned' },
+      {
+        $set: {
+          volunteerCoords: {
+            lat: Number(profile.lat),
+            lng: Number(profile.lng),
+            updatedAt: new Date(),
+          },
+        },
+      }
+    ).catch(() => {})
+  }
 
   if (fullName || phone) {
     await User.findByIdAndUpdate(req.user._id, {
@@ -525,27 +564,69 @@ export const getAvailableDeliveries = asyncHandler(async (req, res) => {
     status: 'searching_for_volunteer',
     volunteer: null,
   })
-    .populate('donation', 'title category quantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
-    .populate('items.donation', 'title category quantity unit imageUrl')
+    .populate('donation', 'title category quantity servings initialQuantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
+    .populate('items.donation', 'title category quantity servings initialQuantity unit imageUrl')
+    .populate('request', 'requestedQuantity requestedUnit')
     .populate('donor', 'fullName phone city address')
     .populate('receiver', 'fullName phone city address organizationName')
     .sort({ createdAt: -1 })
+
+  // Resolve volunteer base coordinates from VolunteerProfile once (auto-fixing stale Sector 4 mismatch)
+  let volunteerBaseCoords = null
+  const volunteerBaseAddress = profile?.operatingNeighborhood || ''
+  if (volunteerBaseAddress) {
+    const verifiedVol = await ensureAccurateProfileCoords(
+      volunteerBaseAddress,
+      profile?.lat,
+      profile?.lng
+    )
+    if (verifiedVol) {
+      volunteerBaseCoords = { lat: verifiedVol.lat, lng: verifiedVol.lng }
+      if (verifiedVol.updated && profile?._id) {
+        VolunteerProfile.updateOne(
+          { _id: profile._id },
+          { $set: { lat: verifiedVol.lat, lng: verifiedVol.lng } }
+        ).catch(() => {})
+      }
+    }
+  } else if (profile?.lat != null && profile?.lng != null) {
+    volunteerBaseCoords = { lat: Number(profile.lat), lng: Number(profile.lng) }
+  }
 
   // Fill in coordinates & receiver details
   const populated = await Promise.all(
     deliveries.map(async (d) => {
       const doc = d.toObject()
+      doc.volunteerBaseCoords = volunteerBaseCoords
+      doc.volunteerBaseAddress = volunteerBaseAddress
+      if ((!doc.volunteerCoords || doc.volunteerCoords.lat == null) && volunteerBaseCoords) {
+        doc.volunteerCoords = volunteerBaseCoords
+      }
       if ((!doc.pickupCoords || doc.pickupCoords.lat == null) && doc.donation?.lat != null) {
         doc.pickupCoords = { lat: doc.donation.lat, lng: doc.donation.lng }
       }
 
-      // Look up and prioritize actual Donor Profile address
+      // Look up and prioritize actual Donor Profile address & coordinates
       if (doc.donor) {
         const dProfile = await DonorProfile.findOne({ user: doc.donor._id || doc.donor }).lean()
         if (dProfile?.pickupAddress) {
-          doc.pickupAddress = dProfile.pickupAddress
+          const prevPickup = (doc.pickupAddress || '').trim()
+          doc.pickupAddress = dProfile.pickupAddress.trim()
+          if (dProfile.lat != null && dProfile.lng != null && (doc.pickupAddress !== prevPickup || !doc.pickupCoords?.lat)) {
+            doc.pickupCoords = { lat: Number(dProfile.lat), lng: Number(dProfile.lng) }
+          }
         } else if (doc.donor?.address && (!doc.pickupAddress || ['Donor Address', 'Donor Pickup Location', 'Indore'].includes(doc.pickupAddress.trim()))) {
           doc.pickupAddress = doc.donor.address
+        }
+        if ((!doc.pickupCoords || doc.pickupCoords.lat == null) && dProfile?.lat != null && dProfile?.lng != null) {
+          doc.pickupCoords = { lat: Number(dProfile.lat), lng: Number(dProfile.lng) }
+        }
+      }
+
+      if (doc.pickupAddress) {
+        const verifiedP = await ensureAccurateProfileCoords(doc.pickupAddress, doc.pickupCoords?.lat, doc.pickupCoords?.lng)
+        if (verifiedP && (verifiedP.updated || doc.pickupCoords?.lat == null)) {
+          doc.pickupCoords = { lat: verifiedP.lat, lng: verifiedP.lng }
         }
       }
 
@@ -553,9 +634,6 @@ export const getAvailableDeliveries = asyncHandler(async (req, res) => {
       if (doc.receiver) {
         const rProfile = await ReceiverProfile.findOne({ user: doc.receiver._id || doc.receiver }).lean()
         if (rProfile) {
-          if (rProfile.lat != null && rProfile.lng != null && (!doc.dropoffCoords || doc.dropoffCoords.lat == null)) {
-            doc.dropoffCoords = { lat: rProfile.lat, lng: rProfile.lng }
-          }
           // Prioritize dropoffAddress entered by user in Profile
           const realReceiverAddr =
             (rProfile.dropoffAddress && !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(rProfile.dropoffAddress.trim())
@@ -569,10 +647,19 @@ export const getAvailableDeliveries = asyncHandler(async (req, res) => {
             rProfile.organizationAddress ||
             ''
           if (realReceiverAddr) {
+            const prevDrop = (doc.dropoffAddress || '').trim()
             doc.dropoffAddress = realReceiverAddr
-            if (doc._id) {
-              Exchange.updateOne({ _id: doc._id }, { $set: { dropoffAddress: realReceiverAddr } }).catch(() => {})
+            if (rProfile.lat != null && rProfile.lng != null && (realReceiverAddr !== prevDrop || !doc.dropoffCoords?.lat)) {
+              doc.dropoffCoords = { lat: Number(rProfile.lat), lng: Number(rProfile.lng) }
             }
+            if (doc._id) {
+              Exchange.updateOne(
+                { _id: doc._id },
+                { $set: { dropoffAddress: realReceiverAddr, ...(doc.dropoffCoords?.lat != null ? { dropoffCoords: doc.dropoffCoords } : {}) } }
+              ).catch(() => {})
+            }
+          } else if (rProfile.lat != null && rProfile.lng != null && (!doc.dropoffCoords || doc.dropoffCoords.lat == null)) {
+            doc.dropoffCoords = { lat: Number(rProfile.lat), lng: Number(rProfile.lng) }
           }
         }
         if (!doc.dropoffAddress || ['Receiver Address', 'Receiver Delivery Address', 'Indore'].includes(doc.dropoffAddress.trim())) {
@@ -582,7 +669,14 @@ export const getAvailableDeliveries = asyncHandler(async (req, res) => {
         }
       }
 
-      if (!doc.distance && doc.pickupCoords?.lat != null && doc.dropoffCoords?.lat != null) {
+      if (doc.dropoffAddress) {
+        const verifiedD = await ensureAccurateProfileCoords(doc.dropoffAddress, doc.dropoffCoords?.lat, doc.dropoffCoords?.lng)
+        if (verifiedD && (verifiedD.updated || doc.dropoffCoords?.lat == null)) {
+          doc.dropoffCoords = { lat: verifiedD.lat, lng: verifiedD.lng }
+        }
+      }
+
+      if (doc.pickupCoords?.lat != null && doc.dropoffCoords?.lat != null) {
         const km = await calculateRoadDistanceKm(
           doc.pickupCoords.lat,
           doc.pickupCoords.lng,
@@ -591,6 +685,16 @@ export const getAvailableDeliveries = asyncHandler(async (req, res) => {
           profile?.transportType || 'car'
         )
         if (km) doc.distance = `${km} km`
+      }
+      if (volunteerBaseCoords?.lat != null && doc.pickupCoords?.lat != null) {
+        const leg1Km = await calculateRoadDistanceKm(
+          volunteerBaseCoords.lat,
+          volunteerBaseCoords.lng,
+          doc.pickupCoords.lat,
+          doc.pickupCoords.lng,
+          profile?.transportType || 'car'
+        )
+        if (leg1Km != null) doc.pickupDistance = `${leg1Km} km`
       }
       return doc
     })
@@ -643,8 +747,9 @@ export const getLatestDispatchRequest = asyncHandler(async (req, res) => {
     status: 'searching_for_volunteer',
     volunteer: null,
   })
-    .populate('donation', 'title category quantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
-    .populate('items.donation', 'title category quantity unit imageUrl')
+    .populate('donation', 'title category quantity servings initialQuantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
+    .populate('items.donation', 'title category quantity servings initialQuantity unit imageUrl')
+    .populate('request', 'requestedQuantity requestedUnit')
     .populate('donor', 'fullName phone city address')
     .populate('receiver', 'fullName phone city address organizationName')
     .sort({ createdAt: -1 })
@@ -658,8 +763,9 @@ export const getLatestDispatchRequest = asyncHandler(async (req, res) => {
         { status: { $in: ['volunteer_assigned', 'picked_up_by_volunteer', 'picked_up', 'out_for_delivery', 'in_transit', 'searching_for_volunteer'] } },
       ],
     })
-      .populate('donation', 'title category quantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
-      .populate('items.donation', 'title category quantity unit imageUrl')
+      .populate('donation', 'title category quantity servings initialQuantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
+      .populate('items.donation', 'title category quantity servings initialQuantity unit imageUrl')
+      .populate('request', 'requestedQuantity requestedUnit')
       .populate('donor', 'fullName phone city address')
       .populate('receiver', 'fullName phone city address organizationName')
       .sort({ updatedAt: -1 })
@@ -668,8 +774,9 @@ export const getLatestDispatchRequest = asyncHandler(async (req, res) => {
   // 3. Third priority: Any recent exchange in the system
   if (!exchange) {
     exchange = await Exchange.findOne({})
-      .populate('donation', 'title category quantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
-      .populate('items.donation', 'title category quantity unit imageUrl')
+      .populate('donation', 'title category quantity servings initialQuantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
+      .populate('items.donation', 'title category quantity servings initialQuantity unit imageUrl')
+      .populate('request', 'requestedQuantity requestedUnit')
       .populate('donor', 'fullName phone city address')
       .populate('receiver', 'fullName phone city address organizationName')
       .sort({ updatedAt: -1 })
@@ -677,21 +784,71 @@ export const getLatestDispatchRequest = asyncHandler(async (req, res) => {
 
   if (exchange) {
     const doc = exchange.toObject()
+    let volunteerBaseCoords = null
+    const volunteerBaseAddress = profile?.operatingNeighborhood || ''
+    if (volunteerBaseAddress) {
+      const verifiedVol = await ensureAccurateProfileCoords(volunteerBaseAddress, profile?.lat, profile?.lng)
+      if (verifiedVol) {
+        volunteerBaseCoords = { lat: verifiedVol.lat, lng: verifiedVol.lng }
+      }
+    } else if (profile?.lat != null && profile?.lng != null) {
+      volunteerBaseCoords = { lat: Number(profile.lat), lng: Number(profile.lng) }
+    }
+    doc.volunteerBaseCoords = volunteerBaseCoords
+    doc.volunteerBaseAddress = volunteerBaseAddress
+    if ((!doc.volunteerCoords || doc.volunteerCoords.lat == null) && volunteerBaseCoords) {
+      doc.volunteerCoords = volunteerBaseCoords
+    }
+
     if ((!doc.pickupCoords || doc.pickupCoords.lat == null) && doc.donation?.lat != null) {
       doc.pickupCoords = { lat: doc.donation.lat, lng: doc.donation.lng }
     }
-    if ((!doc.dropoffCoords || doc.dropoffCoords.lat == null) && doc.receiver) {
-      const rProfile = await ReceiverProfile.findOne({ user: doc.receiver._id || doc.receiver }).lean()
-      if (rProfile) {
-        if (rProfile.lat != null && rProfile.lng != null) {
-          doc.dropoffCoords = { lat: rProfile.lat, lng: rProfile.lng }
-        }
-        if (!doc.dropoffAddress) {
-          doc.dropoffAddress = rProfile.dropoffAddress || rProfile.organizationAddress || ''
+    if (doc.donor) {
+      const dProfile = await DonorProfile.findOne({ user: doc.donor._id || doc.donor }).lean()
+      if (dProfile?.pickupAddress) {
+        const prevPickup = (doc.pickupAddress || '').trim()
+        doc.pickupAddress = dProfile.pickupAddress.trim()
+        if (dProfile.lat != null && dProfile.lng != null && (doc.pickupAddress !== prevPickup || !doc.pickupCoords?.lat)) {
+          doc.pickupCoords = { lat: Number(dProfile.lat), lng: Number(dProfile.lng) }
         }
       }
     }
-    if (!doc.distance && doc.pickupCoords?.lat != null && doc.dropoffCoords?.lat != null) {
+    if (doc.pickupAddress) {
+      const verifiedP = await ensureAccurateProfileCoords(doc.pickupAddress, doc.pickupCoords?.lat, doc.pickupCoords?.lng)
+      if (verifiedP && (verifiedP.updated || doc.pickupCoords?.lat == null)) {
+        doc.pickupCoords = { lat: verifiedP.lat, lng: verifiedP.lng }
+      }
+    }
+
+    if (doc.receiver) {
+      const rProfile = await ReceiverProfile.findOne({ user: doc.receiver._id || doc.receiver }).lean()
+      if (rProfile) {
+        const realReceiverAddr =
+          (rProfile.dropoffAddress && !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(rProfile.dropoffAddress.trim())
+            ? rProfile.dropoffAddress.trim()
+            : null) ||
+          (rProfile.organizationAddress && !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(rProfile.organizationAddress.trim())
+            ? rProfile.organizationAddress.trim()
+            : null)
+        if (realReceiverAddr) {
+          const prevDrop = (doc.dropoffAddress || '').trim()
+          doc.dropoffAddress = realReceiverAddr
+          if (rProfile.lat != null && rProfile.lng != null && (realReceiverAddr !== prevDrop || !doc.dropoffCoords?.lat)) {
+            doc.dropoffCoords = { lat: Number(rProfile.lat), lng: Number(rProfile.lng) }
+          }
+        } else if ((!doc.dropoffCoords || doc.dropoffCoords.lat == null) && rProfile.lat != null && rProfile.lng != null) {
+          doc.dropoffCoords = { lat: Number(rProfile.lat), lng: Number(rProfile.lng) }
+        }
+      }
+    }
+    if (doc.dropoffAddress) {
+      const verifiedD = await ensureAccurateProfileCoords(doc.dropoffAddress, doc.dropoffCoords?.lat, doc.dropoffCoords?.lng)
+      if (verifiedD && (verifiedD.updated || doc.dropoffCoords?.lat == null)) {
+        doc.dropoffCoords = { lat: verifiedD.lat, lng: verifiedD.lng }
+      }
+    }
+
+    if (doc.pickupCoords?.lat != null && doc.dropoffCoords?.lat != null) {
       const km = await calculateRoadDistanceKm(
         doc.pickupCoords.lat,
         doc.pickupCoords.lng,
@@ -700,6 +857,17 @@ export const getLatestDispatchRequest = asyncHandler(async (req, res) => {
         profile?.transportType || 'car'
       )
       if (km) doc.distance = `${km} km`
+    }
+    const leg1Origin = doc.volunteerCoords?.lat != null ? doc.volunteerCoords : volunteerBaseCoords
+    if (leg1Origin?.lat != null && doc.pickupCoords?.lat != null) {
+      const leg1Km = await calculateRoadDistanceKm(
+        leg1Origin.lat,
+        leg1Origin.lng,
+        doc.pickupCoords.lat,
+        doc.pickupCoords.lng,
+        profile?.transportType || 'car'
+      )
+      if (leg1Km != null) doc.pickupDistance = `${leg1Km} km`
     }
     return res.status(200).json(
       new ApiResponse(200, { delivery: doc }, 'Dispatch request retrieved.')
@@ -784,11 +952,33 @@ export const getMyDeliveries = asyncHandler(async (req, res) => {
   }
 
   const deliveries = await Exchange.find(filter)
-    .populate('donation', 'title category quantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
-    .populate('items.donation', 'title category quantity unit imageUrl')
+    .populate('donation', 'title category quantity servings initialQuantity unit imageUrl pickupAddress pickupWindow lat lng donorOrganization')
+    .populate('items.donation', 'title category quantity servings initialQuantity unit imageUrl')
+    .populate('request', 'requestedQuantity requestedUnit')
     .populate('donor', 'fullName phone city address')
     .populate('receiver', 'fullName phone city address organizationName')
     .sort({ updatedAt: -1 })
+
+  let volunteerBaseCoords = null
+  const volunteerBaseAddress = volunteerProfile?.operatingNeighborhood || ''
+  if (volunteerBaseAddress) {
+    const verifiedVol = await ensureAccurateProfileCoords(
+      volunteerBaseAddress,
+      volunteerProfile?.lat,
+      volunteerProfile?.lng
+    )
+    if (verifiedVol) {
+      volunteerBaseCoords = { lat: verifiedVol.lat, lng: verifiedVol.lng }
+      if (verifiedVol.updated && volunteerProfile?._id) {
+        VolunteerProfile.updateOne(
+          { _id: volunteerProfile._id },
+          { $set: { lat: verifiedVol.lat, lng: verifiedVol.lng } }
+        ).catch(() => {})
+      }
+    }
+  } else if (volunteerProfile?.lat != null && volunteerProfile?.lng != null) {
+    volunteerBaseCoords = { lat: Number(volunteerProfile.lat), lng: Number(volunteerProfile.lng) }
+  }
 
   const counts = {
     all: await Exchange.countDocuments(volunteerFilter),
@@ -824,17 +1014,69 @@ export const getMyDeliveries = asyncHandler(async (req, res) => {
           doc.cancelledAt = lastCancelled?.time || doc.updatedAt
         }
 
+        doc.volunteerBaseCoords = volunteerBaseCoords
+        doc.volunteerBaseAddress = volunteerBaseAddress
+        if (volunteerBaseCoords) {
+          const curVolLat = doc.volunteerCoords?.lat
+          const curVolLng = doc.volunteerCoords?.lng
+          const missingVol = curVolLat == null || curVolLng == null
+          const isStaleNearSector4 =
+            doc.status === 'volunteer_assigned' &&
+            !missingVol &&
+            calculateDistanceKm(curVolLat, curVolLng, 21.1923, 81.3585) <= 0.8 &&
+            calculateDistanceKm(volunteerBaseCoords.lat, volunteerBaseCoords.lng, 21.1923, 81.3585) > 0.8
+
+          if (missingVol || isStaleNearSector4) {
+            doc.volunteerCoords = volunteerBaseCoords
+            if (doc._id) {
+              Exchange.updateOne(
+                { _id: doc._id },
+                { $set: { volunteerCoords: { ...volunteerBaseCoords, updatedAt: new Date() } } }
+              ).catch(() => {})
+            }
+          }
+        }
+
+        const isPrePickupActive = ['searching_for_volunteer', 'volunteer_assigned'].includes(doc.status)
+        const isAnyActive = !['completed', 'delivered', 'cancelled'].includes(doc.status)
+
         if ((!doc.pickupCoords || doc.pickupCoords.lat == null) && doc.donation?.lat != null) {
           doc.pickupCoords = { lat: doc.donation.lat, lng: doc.donation.lng }
         }
 
-        // Look up and prioritize actual Donor Profile address
+        // Look up and prioritize actual Donor Profile address & coordinates
         if (doc.donor) {
           const dProfile = await DonorProfile.findOne({ user: doc.donor._id || doc.donor }).lean()
           if (dProfile?.pickupAddress) {
-            doc.pickupAddress = dProfile.pickupAddress
+            const prevPickup = (doc.pickupAddress || '').trim()
+            const profPickup = dProfile.pickupAddress.trim()
+            if (isPrePickupActive || !prevPickup || ['Donor Address', 'Donor Pickup Location', 'Indore'].includes(prevPickup)) {
+              doc.pickupAddress = profPickup
+              if (dProfile.lat != null && dProfile.lng != null && (profPickup !== prevPickup || !doc.pickupCoords?.lat)) {
+                doc.pickupCoords = { lat: Number(dProfile.lat), lng: Number(dProfile.lng) }
+                if (doc._id && isPrePickupActive) {
+                  Exchange.updateOne(
+                    { _id: doc._id },
+                    { $set: { pickupAddress: profPickup, pickupCoords: doc.pickupCoords } }
+                  ).catch(() => {})
+                }
+              }
+            }
           } else if (doc.donor?.address && (!doc.pickupAddress || ['Donor Address', 'Donor Pickup Location', 'Indore'].includes(doc.pickupAddress.trim()))) {
             doc.pickupAddress = doc.donor.address
+          }
+          if ((!doc.pickupCoords || doc.pickupCoords.lat == null) && dProfile?.lat != null && dProfile?.lng != null) {
+            doc.pickupCoords = { lat: Number(dProfile.lat), lng: Number(dProfile.lng) }
+          }
+        }
+
+        if (isAnyActive && doc.pickupAddress) {
+          const verifiedP = await ensureAccurateProfileCoords(doc.pickupAddress, doc.pickupCoords?.lat, doc.pickupCoords?.lng)
+          if (verifiedP && (verifiedP.updated || doc.pickupCoords?.lat == null)) {
+            doc.pickupCoords = { lat: verifiedP.lat, lng: verifiedP.lng }
+            if (doc._id) {
+              Exchange.updateOne({ _id: doc._id }, { $set: { pickupCoords: doc.pickupCoords } }).catch(() => {})
+            }
           }
         }
 
@@ -850,9 +1092,6 @@ export const getMyDeliveries = asyncHandler(async (req, res) => {
             currentDropoffLower.length < 5
 
           if (rProfile) {
-            if (rProfile.lat != null && rProfile.lng != null && (!doc.dropoffCoords || doc.dropoffCoords.lat == null)) {
-              doc.dropoffCoords = { lat: rProfile.lat, lng: rProfile.lng }
-            }
             // Prioritize dropoffAddress entered by user in Profile
             const realReceiverAddr =
               (rProfile.dropoffAddress && !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(rProfile.dropoffAddress.trim())
@@ -863,28 +1102,45 @@ export const getMyDeliveries = asyncHandler(async (req, res) => {
                 ? rProfile.organizationAddress.trim()
                 : null)
 
-            if (realReceiverAddr && (isGenericOrName || !doc.dropoffCoords?.lat)) {
+            const profileAddrChanged = isAnyActive && realReceiverAddr && realReceiverAddr !== (doc.dropoffAddress || '').trim()
+            if (realReceiverAddr && (isGenericOrName || profileAddrChanged || !doc.dropoffCoords?.lat)) {
               doc.dropoffAddress = realReceiverAddr
-              if (doc._id) {
-                Exchange.updateOne({ _id: doc._id }, { $set: { dropoffAddress: realReceiverAddr, ...(doc.dropoffCoords ? { dropoffCoords: doc.dropoffCoords } : {}) } }).catch(() => {})
+              if (rProfile.lat != null && rProfile.lng != null && (profileAddrChanged || !doc.dropoffCoords?.lat)) {
+                doc.dropoffCoords = { lat: Number(rProfile.lat), lng: Number(rProfile.lng) }
               }
+              if (doc._id) {
+                Exchange.updateOne(
+                  { _id: doc._id },
+                  { $set: { dropoffAddress: realReceiverAddr, ...(doc.dropoffCoords?.lat != null ? { dropoffCoords: doc.dropoffCoords } : {}) } }
+                ).catch(() => {})
+              }
+            } else if (rProfile.lat != null && rProfile.lng != null && (!doc.dropoffCoords || doc.dropoffCoords.lat == null)) {
+              doc.dropoffCoords = { lat: Number(rProfile.lat), lng: Number(rProfile.lng) }
             }
           }
           if (isGenericOrName && doc.receiver?.address) {
             doc.dropoffAddress = doc.receiver.address
           }
         }
-        // Auto-resolve missing coordinates dynamically
+        // Auto-resolve missing or stale coordinates dynamically
         if ((!doc.pickupCoords || doc.pickupCoords.lat == null) && doc.pickupAddress) {
           const geoP = await geocodeAddress(doc.pickupAddress)
           if (geoP) doc.pickupCoords = { lat: geoP.lat, lng: geoP.lng }
         }
-        if ((!doc.dropoffCoords || doc.dropoffCoords.lat == null) && doc.dropoffAddress) {
+        if (isAnyActive && doc.dropoffAddress) {
+          const verifiedD = await ensureAccurateProfileCoords(doc.dropoffAddress, doc.dropoffCoords?.lat, doc.dropoffCoords?.lng)
+          if (verifiedD && (verifiedD.updated || doc.dropoffCoords?.lat == null)) {
+            doc.dropoffCoords = { lat: verifiedD.lat, lng: verifiedD.lng }
+            if (doc._id) {
+              Exchange.updateOne({ _id: doc._id }, { $set: { dropoffCoords: doc.dropoffCoords } }).catch(() => {})
+            }
+          }
+        } else if ((!doc.dropoffCoords || doc.dropoffCoords.lat == null) && doc.dropoffAddress) {
           const geoD = await geocodeAddress(doc.dropoffAddress)
           if (geoD) doc.dropoffCoords = { lat: geoD.lat, lng: geoD.lng }
         }
 
-        if (!doc.distance && doc.pickupCoords?.lat != null && doc.dropoffCoords?.lat != null) {
+        if ((isAnyActive || !doc.distance) && doc.pickupCoords?.lat != null && doc.dropoffCoords?.lat != null) {
           const taskTransport =
             doc.transportType ||
             doc.volunteerInfo?.transportType ||
@@ -907,6 +1163,33 @@ export const getMyDeliveries = asyncHandler(async (req, res) => {
               doc.dropoffCoords.lng
             )
             if (hDist) doc.distance = `${hDist} km`
+          }
+        }
+
+        const courierOrigin = doc.volunteerCoords?.lat != null ? doc.volunteerCoords : volunteerBaseCoords
+        if ((isAnyActive || !doc.pickupDistance) && courierOrigin?.lat != null && doc.pickupCoords?.lat != null) {
+          const taskTransport =
+            doc.transportType ||
+            doc.volunteerInfo?.transportType ||
+            volunteerProfile?.transportType ||
+            'car'
+          try {
+            const leg1Km = await calculateRoadDistanceKm(
+              courierOrigin.lat,
+              courierOrigin.lng,
+              doc.pickupCoords.lat,
+              doc.pickupCoords.lng,
+              taskTransport
+            )
+            if (leg1Km != null) doc.pickupDistance = `${leg1Km} km`
+          } catch {
+            const hLeg1 = calculateDistanceKm(
+              courierOrigin.lat,
+              courierOrigin.lng,
+              doc.pickupCoords.lat,
+              doc.pickupCoords.lng
+            )
+            if (hLeg1 != null) doc.pickupDistance = `${hLeg1} km`
           }
         }
         return doc
@@ -942,16 +1225,32 @@ export const acceptDelivery = asyncHandler(async (req, res) => {
   const taskTransport = req.body?.transportType || profile?.transportType || 'bicycle'
   const taskVehicleNumber = req.body?.vehicleNumber || (taskTransport === profile?.transportType ? profile?.vehicleNumber : '') || ''
 
-  // Resolve initial volunteer dispatch coordinates (live GPS > profile base location > geocoded base neighborhood)
-  let volLat = req.body?.lat != null && !isNaN(Number(req.body.lat)) ? Number(req.body.lat) : (profile?.lat ?? null)
-  let volLng = req.body?.lng != null && !isNaN(Number(req.body.lng)) ? Number(req.body.lng) : (profile?.lng ?? null)
+  // Resolve initial volunteer dispatch coordinates:
+  // Prioritize saved Volunteer Profile base location (e.g. Sector 10, Bhilai) or geocoded operatingNeighborhood,
+  // falling back to client GPS only if profile has no base location configured.
+  let volLat = profile?.lat != null && !isNaN(Number(profile.lat)) ? Number(profile.lat) : null
+  let volLng = profile?.lng != null && !isNaN(Number(profile.lng)) ? Number(profile.lng) : null
 
-  if ((volLat == null || volLng == null) && profile?.operatingNeighborhood) {
-    const geoVol = await geocodeAddress(profile.operatingNeighborhood)
-    if (geoVol) {
-      volLat = geoVol.lat
-      volLng = geoVol.lng
+  if (profile?.operatingNeighborhood) {
+    const verifiedVol = await ensureAccurateProfileCoords(
+      profile.operatingNeighborhood,
+      volLat,
+      volLng
+    )
+    if (verifiedVol) {
+      volLat = verifiedVol.lat
+      volLng = verifiedVol.lng
+      if (verifiedVol.updated) {
+        profile.lat = verifiedVol.lat
+        profile.lng = verifiedVol.lng
+        await profile.save().catch(() => {})
+      }
     }
+  }
+
+  if ((volLat == null || volLng == null) && req.body?.lat != null && req.body?.lng != null && !isNaN(Number(req.body.lat)) && !isNaN(Number(req.body.lng))) {
+    volLat = Number(req.body.lat)
+    volLng = Number(req.body.lng)
   }
 
   const volunteerCoordsPayload = (volLat != null && volLng != null) ? { lat: volLat, lng: volLng } : null
@@ -1302,6 +1601,17 @@ export const verifyVolunteerPickup = asyncHandler(async (req, res) => {
   exchange.stage = 3
   exchange.pickedUpAt = new Date()
   exchange.pickedUpBy = req.user._id
+
+  const pickupLat = exchange.pickupCoords?.lat ?? exchange.donation?.lat ?? null
+  const pickupLng = exchange.pickupCoords?.lng ?? exchange.donation?.lng ?? null
+  if (pickupLat != null && pickupLng != null) {
+    exchange.volunteerCoords = {
+      lat: Number(pickupLat),
+      lng: Number(pickupLng),
+      heading: null,
+      updatedAt: new Date(),
+    }
+  }
 
   exchange.timeline.push({
     step: 'picked_up_by_volunteer',

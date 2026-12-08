@@ -24,6 +24,7 @@ import VolunteerReviewsModal from '../../components/volunteer/VolunteerReviewsMo
 import PhoneContactModal from '../../components/volunteer/PhoneContactModal'
 import { formatQuantityUnit, getFoodHeading, getOrderItems } from '../../utils/unitHelper'
 import CombinedItemsBreakdown from '../../components/common/CombinedItemsBreakdown'
+import LiveTrackingMap from '../../components/common/LiveTrackingMap'
 
 export default function VolunteerDashboard() {
   const navigate = useNavigate()
@@ -507,10 +508,57 @@ export default function VolunteerDashboard() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 self-start sm:self-auto">
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
                 <span className="px-3 py-1 rounded-xl bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700">
-                  {activeDelivery.distance || '~3.8 km'}
+                  {!isEnRouteOrDropoff
+                    ? activeDelivery.pickupDistance
+                      ? `Leg 1: ${activeDelivery.pickupDistance}`
+                      : activeDelivery.distance || 'Calculating...'
+                    : activeDelivery.distance
+                    ? `Leg 2: ${activeDelivery.distance}`
+                    : 'Calculating...'}
                 </span>
+                {(() => {
+                  const pLat = activeDelivery.pickupCoords?.lat ?? activeDelivery.donation?.lat
+                  const pLng = activeDelivery.pickupCoords?.lng ?? activeDelivery.donation?.lng
+                  const dLat = activeDelivery.dropoffCoords?.lat
+                  const dLng = activeDelivery.dropoffCoords?.lng
+                  const donorCoord =
+                    pLat != null && pLng != null
+                      ? `${pLat},${pLng}`
+                      : encodeURIComponent(activeDelivery.pickupAddress || activeDelivery.donation?.pickupAddress || activeDelivery.donor?.address || '')
+                  const receiverCoord =
+                    dLat != null && dLng != null
+                      ? `${dLat},${dLng}`
+                      : encodeURIComponent(activeDelivery.dropoffAddress || activeDelivery.receiver?.address || '')
+                  if (!donorCoord || !receiverCoord) return null
+
+                  const activeTransport = (activeDelivery.volunteerInfo?.transportType || 'motorcycle').toLowerCase()
+                  const travelMode = activeTransport.includes('walk')
+                    ? 'walking'
+                    : activeTransport.includes('bike') || activeTransport.includes('bicycle')
+                    ? 'bicycling'
+                    : 'driving'
+                  const distNum = parseFloat(activeDelivery.distance)
+                  const speedKmh = travelMode === 'walking' ? 4.8 : travelMode === 'bicycling' ? 14 : activeTransport.includes('motor') ? 36 : 35
+                  const estMins = !isNaN(distNum) && distNum > 0 ? Math.max(1, Math.round((distNum / speedKmh) * 60)) : null
+                  const routeLabel = !isNaN(distNum) && distNum > 0
+                    ? `Open Route (${distNum} km${estMins ? ` · ${estMins} min` : ''})`
+                    : 'Open Route'
+
+                  return (
+                    <a
+                      href={`https://www.google.com/maps/dir/?api=1&origin=${donorCoord}&destination=${receiverCoord}&travelmode=${travelMode}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 transition-colors shadow-2xs"
+                      title="View full Donor to Receiver route in Google Maps"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 text-gray-500" />
+                      <span>{routeLabel}</span>
+                    </a>
+                  )
+                })()}
               </div>
             </div>
 
@@ -565,6 +613,25 @@ export default function VolunteerDashboard() {
               </div>
             </div>
 
+            {/* Live Route Map with Leg 1 / Leg 2 Switcher */}
+            <div className="space-y-2">
+              <LiveTrackingMap
+                pickupCoords={activeDelivery.pickupCoords || (activeDelivery.donation?.lat ? { lat: activeDelivery.donation.lat, lng: activeDelivery.donation.lng } : null)}
+                dropoffCoords={activeDelivery.dropoffCoords}
+                volunteerCoords={activeDelivery.volunteerCoords || activeDelivery.volunteerBaseCoords}
+                volunteerBaseCoords={activeDelivery.volunteerBaseCoords}
+                volunteerBaseAddress={activeDelivery.volunteerBaseAddress || ''}
+                pickupAddress={activeDelivery.pickupAddress || activeDelivery.donation?.pickupAddress || activeDelivery.donor?.address || 'Donor Pickup'}
+                dropoffAddress={activeDelivery.dropoffAddress || activeDelivery.receiver?.address || 'Receiver Drop-off'}
+                volunteerName={activeDelivery.volunteerInfo?.name || 'Volunteer Courier'}
+                volunteerTransport={activeDelivery.volunteerInfo?.transportType || 'bicycle'}
+                status={activeDelivery.status}
+                height="320px"
+                showExternalNav={true}
+                userRole="volunteer"
+              />
+            </div>
+
             {/* Location Card & Directions (Accurate Donor Pickup OR Receiver Drop-off) */}
             <div className="p-4 sm:p-5 rounded-2xl bg-gray-50 border border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
@@ -600,36 +667,51 @@ export default function VolunteerDashboard() {
                 </div>
               </div>
 
-              <a
-                href={`https://www.google.com/maps/dir/?api=1${
-                  activeDelivery.volunteerCoords?.lat != null && activeDelivery.volunteerCoords?.lng != null
-                    ? `&origin=${activeDelivery.volunteerCoords.lat},${activeDelivery.volunteerCoords.lng}`
-                    : ''
-                }&destination=${
-                  isEnRouteOrDropoff
-                    ? activeDelivery.dropoffCoords?.lat != null && activeDelivery.dropoffCoords?.lng != null
-                      ? `${activeDelivery.dropoffCoords.lat},${activeDelivery.dropoffCoords.lng}`
-                      : encodeURIComponent(activeDelivery.dropoffAddress || activeDelivery.receiver?.address || 'Tikrapara Raipur')
-                    : activeDelivery.pickupCoords?.lat != null && activeDelivery.pickupCoords?.lng != null
-                    ? `${activeDelivery.pickupCoords.lat},${activeDelivery.pickupCoords.lng}`
-                    : activeDelivery.donation?.lat != null && activeDelivery.donation?.lng != null
-                    ? `${activeDelivery.donation.lat},${activeDelivery.donation.lng}`
+              {(() => {
+                const pLat = activeDelivery.pickupCoords?.lat ?? activeDelivery.donation?.lat
+                const pLng = activeDelivery.pickupCoords?.lng ?? activeDelivery.donation?.lng
+                const dLat = activeDelivery.dropoffCoords?.lat
+                const dLng = activeDelivery.dropoffCoords?.lng
+                const volStart = activeDelivery.volunteerCoords || activeDelivery.volunteerBaseCoords
+                const donorCoord =
+                  pLat != null && pLng != null
+                    ? `${pLat},${pLng}`
                     : encodeURIComponent(activeDelivery.pickupAddress || activeDelivery.donation?.pickupAddress || activeDelivery.donor?.address || 'Sector 4 Bhilai')
-                }&travelmode=${
-                  activeDelivery.transportType === 'motorcycle'
-                    ? 'two_wheeler'
-                    : activeDelivery.transportType === 'bicycle'
+                const receiverCoord =
+                  dLat != null && dLng != null
+                    ? `${dLat},${dLng}`
+                    : encodeURIComponent(activeDelivery.dropoffAddress || activeDelivery.receiver?.address || 'Tikrapara Raipur')
+
+                const originParam = !isEnRouteOrDropoff
+                  ? volStart?.lat != null && volStart?.lng != null
+                    ? `&origin=${volStart.lat},${volStart.lng}`
+                    : activeDelivery.volunteerBaseAddress
+                    ? `&origin=${encodeURIComponent(activeDelivery.volunteerBaseAddress)}`
+                    : ''
+                  : `&origin=${donorCoord}`
+
+                const destParam = !isEnRouteOrDropoff ? donorCoord : receiverCoord
+                const activeTransport = activeDelivery.volunteerInfo?.transportType || 'bicycle'
+                const travelMode =
+                  activeTransport === 'walking'
+                    ? 'walking'
+                    : activeTransport === 'bicycle'
                     ? 'bicycling'
                     : 'driving'
-                }`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-white text-xs font-bold transition-all shadow-md shrink-0 cursor-pointer bg-[#1a73e8] hover:bg-[#1557b0] shadow-blue-500/20"
-                title={isEnRouteOrDropoff ? 'Navigate to Receiver in Google Maps' : 'Navigate to Donor in Google Maps'}
-              >
-                <Navigation className="w-3.5 h-3.5" />
-                <span>{isEnRouteOrDropoff ? 'Navigate to Drop-off ➔' : 'Navigate to Pickup ➔'}</span>
-              </a>
+
+                return (
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1${originParam}&destination=${destParam}&travelmode=${travelMode}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-white text-xs font-bold transition-all shadow-md shrink-0 cursor-pointer bg-[#1a73e8] hover:bg-[#1557b0] shadow-blue-500/20"
+                    title={isEnRouteOrDropoff ? 'Navigate from Donor to Receiver in Google Maps' : 'Navigate from Base Location to Donor in Google Maps'}
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    <span>{isEnRouteOrDropoff ? 'Navigate to Drop-off ➔' : 'Navigate to Pickup ➔'}</span>
+                  </a>
+                )
+              })()}
             </div>
 
             {/* Action Buttons Row */}

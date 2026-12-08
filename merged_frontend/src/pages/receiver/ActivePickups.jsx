@@ -563,7 +563,9 @@ function PickupCard({
           <LiveTrackingMap
             pickupCoords={pickup.pickupCoords}
             dropoffCoords={pickup.dropoffCoords}
-            volunteerCoords={pickup.volunteerCoords}
+            volunteerCoords={pickup.volunteerCoords || pickup.volunteerBaseCoords}
+            volunteerBaseCoords={pickup.volunteerBaseCoords}
+            volunteerBaseAddress={pickup.volunteerBaseAddress || ''}
             pickupAddress={pickup.pickupAddress}
             dropoffAddress={pickup.dropoffAddress || 'Your Registered Shelter'}
             volunteerName={pickup.courier?.name || 'Volunteer Courier'}

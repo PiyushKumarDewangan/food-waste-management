@@ -12,7 +12,11 @@ import { ReceiverProfile } from '../models/ReceiverProfile.js'
 import { Notification } from '../models/Notification.js'
 import { syncVolunteerRating } from './volunteerController.js'
 import { autoCancelExpiredDonationsAndExchanges } from '../utils/expiryManager.js'
-import { geocodeAddress } from '../utils/googleMapsService.js'
+import {
+  geocodeAddress,
+  ensureAccurateProfileCoords,
+  calculateDistanceKm,
+} from '../utils/googleMapsService.js'
 
 const safeCreateNotification = async (payload) => {
   try {
@@ -44,12 +48,28 @@ export const getMyDonorProfile = asyncHandler(async (req, res) => {
 export const updateMyDonorProfile = asyncHandler(async (req, res) => {
   const { fullName, phone, city, organizationName, donorType, pickupAddress, pickupAvailability, about, lat, lng } = req.body
 
-  if (fullName || phone || city) {
+  if (fullName || phone || city || pickupAddress) {
     await User.findByIdAndUpdate(req.user._id, {
       ...(fullName && { fullName: fullName.trim() }),
       ...(phone && { phone: phone.trim() }),
       ...(city && { city: city.trim() }),
+      ...(pickupAddress && { address: pickupAddress.trim() }),
     })
+  }
+
+  const existingProfile = await DonorProfile.findOne({ user: req.user._id }).lean()
+  const cleanPickup = pickupAddress !== undefined ? pickupAddress.trim() : existingProfile?.pickupAddress || ''
+  const rawLat = lat !== undefined ? (lat != null ? Number(lat) : null) : existingProfile?.lat ?? null
+  const rawLng = lng !== undefined ? (lng != null ? Number(lng) : null) : existingProfile?.lng ?? null
+
+  let verifiedLat = rawLat != null && !isNaN(rawLat) ? rawLat : null
+  let verifiedLng = rawLng != null && !isNaN(rawLng) ? rawLng : null
+  if (cleanPickup) {
+    const verified = await ensureAccurateProfileCoords(cleanPickup, verifiedLat, verifiedLng)
+    if (verified) {
+      verifiedLat = verified.lat
+      verifiedLng = verified.lng
+    }
   }
 
   const profile = await DonorProfile.findOneAndUpdate(
@@ -57,14 +77,44 @@ export const updateMyDonorProfile = asyncHandler(async (req, res) => {
     {
       ...(organizationName !== undefined && { organizationName }),
       ...(donorType && { donorType }),
-      ...(pickupAddress && { pickupAddress: pickupAddress.trim() }),
+      ...(pickupAddress !== undefined && { pickupAddress: cleanPickup }),
       ...(pickupAvailability && { pickupAvailability: pickupAvailability.trim() }),
       ...(about !== undefined && { about }),
-      ...(lat !== undefined && { lat: lat != null ? Number(lat) : null }),
-      ...(lng !== undefined && { lng: lng != null ? Number(lng) : null }),
+      ...((lat !== undefined || verifiedLat != null) && { lat: verifiedLat }),
+      ...((lng !== undefined || verifiedLng != null) && { lng: verifiedLng }),
     },
     { new: true, upsert: true }
   )
+
+  // Synchronize open donations and pre-pickup active exchanges so all dashboards reflect the updated donor address & coords
+  if (cleanPickup || (verifiedLat != null && verifiedLng != null)) {
+    const donationSync = {}
+    const exchangeSync = {}
+    if (cleanPickup) {
+      donationSync.pickupAddress = cleanPickup
+      exchangeSync.pickupAddress = cleanPickup
+    }
+    if (verifiedLat != null && verifiedLng != null) {
+      donationSync.lat = verifiedLat
+      donationSync.lng = verifiedLng
+      exchangeSync.pickupCoords = { lat: verifiedLat, lng: verifiedLng }
+    }
+    if (Object.keys(donationSync).length > 0) {
+      await Promise.all([
+        FoodDonation.updateMany(
+          { donor: req.user._id, status: { $in: ['available', 'requested'] } },
+          { $set: donationSync }
+        ),
+        Exchange.updateMany(
+          {
+            donor: req.user._id,
+            status: { $in: ['accepted', 'ready_for_pickup', 'searching_for_volunteer', 'volunteer_assigned'] },
+          },
+          { $set: exchangeSync }
+        ),
+      ])
+    }
+  }
 
   const updatedUser = await User.findById(req.user._id).select('-passwordHash')
   return res.status(200).json(
@@ -330,6 +380,10 @@ export const createDonation = asyncHandler(async (req, res) => {
     : []
 
   const donorProfile = await DonorProfile.findOne({ user: req.user._id })
+  const cleanPickupAddress = pickupAddress.trim()
+  const rawLat = req.body.lat != null && !isNaN(Number(req.body.lat)) ? Number(req.body.lat) : (donorProfile?.lat ?? null)
+  const rawLng = req.body.lng != null && !isNaN(Number(req.body.lng)) ? Number(req.body.lng) : (donorProfile?.lng ?? null)
+  const verifiedPickup = await ensureAccurateProfileCoords(cleanPickupAddress, rawLat, rawLng)
 
   const donation = await FoodDonation.create({
     donor: req.user._id,
@@ -344,7 +398,7 @@ export const createDonation = asyncHandler(async (req, res) => {
     unit: normalizedUnit,
     bestBefore: expiryDate,
     expiresAt: expiryDate,
-    pickupAddress: pickupAddress.trim(),
+    pickupAddress: cleanPickupAddress,
     pickupWindow: pickupWindow.trim(),
     pickupInstructions: (pickupInstructions || '').trim(),
     imageUrl: finalImageUrl,
@@ -352,8 +406,8 @@ export const createDonation = asyncHandler(async (req, res) => {
     deliveryOptions: ['volunteer', 'direct'],
     status: 'available',
     foodSafetyAccepted: true,
-    lat: req.body.lat != null && !isNaN(Number(req.body.lat)) ? Number(req.body.lat) : (donorProfile?.lat ?? null),
-    lng: req.body.lng != null && !isNaN(Number(req.body.lng)) ? Number(req.body.lng) : (donorProfile?.lng ?? null),
+    lat: verifiedPickup?.lat ?? rawLat,
+    lng: verifiedPickup?.lng ?? rawLng,
   })
 
   await DonorProfile.findOneAndUpdate(
@@ -386,6 +440,19 @@ export const updateDonation = asyncHandler(async (req, res) => {
   updatable.forEach((key) => {
     if (req.body[key] !== undefined) donation[key] = req.body[key]
   })
+  if (req.body.quantity !== undefined) {
+    const numQty = Number(req.body.quantity)
+    if (!isNaN(numQty)) {
+      donation.quantity = numQty
+      donation.servings = numQty
+      if (donation.status === 'available') {
+        donation.initialQuantity = numQty
+      }
+    }
+  }
+  if (req.body.unit !== undefined) {
+    donation.unit = formatBackendUnit(req.body.unit)
+  }
 
   await donation.save()
   return res.status(200).json(new ApiResponse(200, { donation }, 'Food donation updated.'))
@@ -628,6 +695,17 @@ export const respondToRequest = asyncHandler(async (req, res) => {
           },
         ]
 
+  const receiverDropoffAddr =
+    (receiverProfile?.dropoffAddress &&
+    !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(receiverProfile.dropoffAddress.trim())
+      ? receiverProfile.dropoffAddress.trim()
+      : null) ||
+    (receiverProfile?.organizationAddress &&
+    !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(receiverProfile.organizationAddress.trim())
+      ? receiverProfile.organizationAddress.trim()
+      : null) ||
+    'Receiver Address'
+
   let exchangeData = {
     donation: request.donation?._id || request.donation,
     items: exchangeItems,
@@ -646,7 +724,7 @@ export const respondToRequest = asyncHandler(async (req, res) => {
     deliveryCode: null,
     pickupAddress: request.donation?.pickupAddress || 'Donor Address',
     pickupWindow: request.donation?.pickupWindow || '',
-    dropoffAddress: receiverProfile?.dropoffAddress || receiverProfile?.organizationAddress || 'Receiver Address',
+    dropoffAddress: receiverDropoffAddr,
     pickupCoords: {
       lat: request.donation?.lat ?? null,
       lng: request.donation?.lng ?? null,
@@ -658,21 +736,29 @@ export const respondToRequest = asyncHandler(async (req, res) => {
     volunteerCoords: null,
   }
 
-  // Ensure coordinates are geocoded if missing from profile or donation
-  if (exchangeData.pickupCoords.lat == null && exchangeData.pickupAddress) {
-    const geoP = await geocodeAddress(exchangeData.pickupAddress)
-    if (geoP) {
-      exchangeData.pickupCoords = { lat: geoP.lat, lng: geoP.lng }
+  // Validate and resolve accurate coordinates matching exact pickup and dropoff addresses
+  if (exchangeData.pickupAddress) {
+    const verifiedP = await ensureAccurateProfileCoords(
+      exchangeData.pickupAddress,
+      exchangeData.pickupCoords?.lat,
+      exchangeData.pickupCoords?.lng
+    )
+    if (verifiedP) {
+      exchangeData.pickupCoords = { lat: verifiedP.lat, lng: verifiedP.lng }
     }
   }
 
-  if (exchangeData.dropoffCoords.lat == null && exchangeData.dropoffAddress) {
-    const geoD = await geocodeAddress(exchangeData.dropoffAddress)
-    if (geoD) {
-      exchangeData.dropoffCoords = { lat: geoD.lat, lng: geoD.lng }
-      if (receiverProfile) {
-        receiverProfile.lat = geoD.lat
-        receiverProfile.lng = geoD.lng
+  if (exchangeData.dropoffAddress && exchangeData.dropoffAddress !== 'Receiver Address') {
+    const verifiedD = await ensureAccurateProfileCoords(
+      exchangeData.dropoffAddress,
+      exchangeData.dropoffCoords?.lat,
+      exchangeData.dropoffCoords?.lng
+    )
+    if (verifiedD) {
+      exchangeData.dropoffCoords = { lat: verifiedD.lat, lng: verifiedD.lng }
+      if (receiverProfile && (verifiedD.updated || receiverProfile.lat == null)) {
+        receiverProfile.lat = verifiedD.lat
+        receiverProfile.lng = verifiedD.lng
         await receiverProfile.save().catch(() => {})
       }
     }
@@ -823,8 +909,9 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
   }
 
   const exchanges = await Exchange.find(filter)
-    .populate('donation', 'title category quantity unit imageUrl pickupAddress pickupWindow lat lng')
-    .populate('items.donation', 'title category quantity unit imageUrl lat lng')
+    .populate('donation', 'title category quantity servings initialQuantity unit imageUrl pickupAddress pickupWindow lat lng')
+    .populate('items.donation', 'title category quantity servings initialQuantity unit imageUrl lat lng')
+    .populate('request', 'requestedQuantity requestedUnit')
     .populate('receiver', 'fullName email phone address')
     .populate('volunteer', 'fullName email phone')
     .sort({ createdAt: -1 })
@@ -847,7 +934,10 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
     : []
   const recProfileMap = new Map(recProfiles.map((p) => [p.user.toString(), p]))
 
+  const donorProfile = await DonorProfile.findOne({ user: req.user._id }).lean()
+
   // Ensure codes, accurate coordinates, and volunteer live statistics are properly assigned
+  const hydratedExchanges = []
   for (const ex of exchanges) {
     let changed = false
     if (!ex.pickupCode) {
@@ -863,6 +953,35 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
       changed = true
     }
 
+    const isPrePickupActive = ['accepted', 'ready_for_pickup', 'searching_for_volunteer', 'volunteer_assigned'].includes(ex.status)
+    const isAnyActive = !['completed', 'delivered', 'cancelled'].includes(ex.status)
+
+    if (isPrePickupActive && donorProfile?.pickupAddress && donorProfile.pickupAddress.trim() !== (ex.pickupAddress || '').trim()) {
+      ex.pickupAddress = donorProfile.pickupAddress.trim()
+      if (donorProfile.lat != null && donorProfile.lng != null) {
+        ex.pickupCoords = { lat: Number(donorProfile.lat), lng: Number(donorProfile.lng) }
+      } else {
+        ex.pickupCoords = { lat: null, lng: null }
+      }
+      changed = true
+    }
+
+    if ((!ex.pickupCoords || ex.pickupCoords.lat == null) && ex.donation?.lat != null) {
+      ex.pickupCoords = { lat: ex.donation.lat, lng: ex.donation.lng }
+      changed = true
+    }
+    if ((!ex.pickupCoords || ex.pickupCoords.lat == null) && donorProfile?.lat != null && donorProfile?.lng != null) {
+      ex.pickupCoords = { lat: donorProfile.lat, lng: donorProfile.lng }
+      changed = true
+    }
+    if (isAnyActive && ex.pickupAddress) {
+      const verifiedP = await ensureAccurateProfileCoords(ex.pickupAddress, ex.pickupCoords?.lat, ex.pickupCoords?.lng)
+      if (verifiedP && (verifiedP.updated || ex.pickupCoords?.lat == null)) {
+        ex.pickupCoords = { lat: verifiedP.lat, lng: verifiedP.lng }
+        changed = true
+      }
+    }
+
     // Resolve accurate drop-off address and coordinates from ReceiverProfile
     if (ex.receiver) {
       const recUserKey = (ex.receiver._id || ex.receiver).toString()
@@ -876,10 +995,6 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
         currentDropoffLower.length < 5
 
       if (rProfile) {
-        if (rProfile.lat != null && rProfile.lng != null && (!ex.dropoffCoords || ex.dropoffCoords.lat == null)) {
-          ex.dropoffCoords = { lat: rProfile.lat, lng: rProfile.lng }
-          changed = true
-        }
         const realReceiverAddr =
           (rProfile.dropoffAddress && !['87 Elm Street, Downtown, CA 90210', 'Receiver Address', 'Indore'].includes(rProfile.dropoffAddress.trim())
             ? rProfile.dropoffAddress.trim()
@@ -889,8 +1004,17 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
             ? rProfile.organizationAddress.trim()
             : null)
 
-        if (realReceiverAddr && (isGenericOrName || !ex.dropoffCoords?.lat)) {
+        const profileChanged = isAnyActive && realReceiverAddr && realReceiverAddr !== (ex.dropoffAddress || '').trim()
+        if (realReceiverAddr && (isGenericOrName || profileChanged || !ex.dropoffCoords?.lat)) {
           ex.dropoffAddress = realReceiverAddr
+          if (rProfile.lat != null && rProfile.lng != null) {
+            ex.dropoffCoords = { lat: Number(rProfile.lat), lng: Number(rProfile.lng) }
+          } else {
+            ex.dropoffCoords = { lat: null, lng: null }
+          }
+          changed = true
+        } else if (rProfile.lat != null && rProfile.lng != null && (!ex.dropoffCoords || ex.dropoffCoords.lat == null)) {
+          ex.dropoffCoords = { lat: rProfile.lat, lng: rProfile.lng }
           changed = true
         }
       }
@@ -900,21 +1024,24 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
       }
     }
 
-    // Resolve missing coordinates dynamically to fix legacy/missing coordinate exchanges
-    if ((ex.pickupCoords?.lat == null || isNaN(Number(ex.pickupCoords?.lat))) && ex.pickupAddress) {
+    // Resolve missing or stale coordinates dynamically against address text
+    if (ex.pickupAddress && (ex.pickupCoords?.lat == null || isNaN(Number(ex.pickupCoords?.lat)))) {
       const geoP = await geocodeAddress(ex.pickupAddress)
       if (geoP) {
         ex.pickupCoords = { lat: geoP.lat, lng: geoP.lng }
         changed = true
       }
     }
-    if ((ex.dropoffCoords?.lat == null || isNaN(Number(ex.dropoffCoords?.lat))) && ex.dropoffAddress) {
-      const geoD = await geocodeAddress(ex.dropoffAddress)
-      if (geoD) {
-        ex.dropoffCoords = { lat: geoD.lat, lng: geoD.lng }
+    if (ex.dropoffAddress) {
+      const verifiedD = await ensureAccurateProfileCoords(ex.dropoffAddress, ex.dropoffCoords?.lat, ex.dropoffCoords?.lng)
+      if (verifiedD && (verifiedD.updated || ex.dropoffCoords?.lat == null || isNaN(Number(ex.dropoffCoords?.lat)))) {
+        ex.dropoffCoords = { lat: verifiedD.lat, lng: verifiedD.lng }
         changed = true
       }
     }
+
+    let volunteerBaseCoords = null
+    let volunteerBaseAddress = ''
 
     if (ex.volunteer) {
       const volUserKey = (ex.volunteer._id || ex.volunteer).toString()
@@ -923,11 +1050,42 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
         if (!ex.volunteerInfo) ex.volunteerInfo = {}
         ex.volunteerInfo.rating = volProf.rating || 0
         ex.volunteerInfo.deliveriesCompleted = volProf.totalDeliveriesCompleted || 0
+        volunteerBaseAddress = volProf.operatingNeighborhood || ''
 
-        // Ensure volunteer coordinates are populated for Phase 1 routing
-        if ((!ex.volunteerCoords || ex.volunteerCoords.lat == null) && volProf.lat != null && volProf.lng != null) {
-          ex.volunteerCoords = { lat: volProf.lat, lng: volProf.lng }
-          changed = true
+        if (volunteerBaseAddress) {
+          const verifiedVol = await ensureAccurateProfileCoords(
+            volunteerBaseAddress,
+            volProf.lat,
+            volProf.lng
+          )
+          if (verifiedVol) {
+            volunteerBaseCoords = { lat: verifiedVol.lat, lng: verifiedVol.lng }
+            if (verifiedVol.updated) {
+              VolunteerProfile.updateOne(
+                { _id: volProf._id },
+                { $set: { lat: verifiedVol.lat, lng: verifiedVol.lng } }
+              ).catch(() => {})
+            }
+          }
+        } else if (volProf.lat != null && volProf.lng != null) {
+          volunteerBaseCoords = { lat: Number(volProf.lat), lng: Number(volProf.lng) }
+        }
+
+        // Ensure volunteer coordinates use profile base location when missing or stuck on stale Sector 4 laptop GPS
+        if (volunteerBaseCoords) {
+          const curVolLat = ex.volunteerCoords?.lat
+          const curVolLng = ex.volunteerCoords?.lng
+          const missingVol = curVolLat == null || curVolLng == null
+          const isStaleNearSector4 =
+            ex.status === 'volunteer_assigned' &&
+            !missingVol &&
+            calculateDistanceKm(curVolLat, curVolLng, 21.1923, 81.3585) <= 0.8 &&
+            calculateDistanceKm(volunteerBaseCoords.lat, volunteerBaseCoords.lng, 21.1923, 81.3585) > 0.8
+
+          if (missingVol || isStaleNearSector4) {
+            ex.volunteerCoords = { ...volunteerBaseCoords, updatedAt: new Date() }
+            changed = true
+          }
         }
       }
     }
@@ -935,10 +1093,15 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
     if (changed) {
       await ex.save()
     }
+
+    const exObj = ex.toObject()
+    exObj.volunteerBaseCoords = volunteerBaseCoords
+    exObj.volunteerBaseAddress = volunteerBaseAddress
+    hydratedExchanges.push(exObj)
   }
 
   // Sort exchanges with most recent at top and older ones at bottom
-  exchanges.sort((a, b) => {
+  hydratedExchanges.sort((a, b) => {
     const timeB = new Date(b.deliveredAt || b.cancelledAt || b.updatedAt || b.createdAt || 0).getTime()
     const timeA = new Date(a.deliveredAt || a.cancelledAt || a.updatedAt || a.createdAt || 0).getTime()
     return timeB - timeA
@@ -954,7 +1117,7 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
   }
 
   return res.status(200).json(
-    new ApiResponse(200, { exchanges, counts }, 'Exchanges fetched successfully.')
+    new ApiResponse(200, { exchanges: hydratedExchanges, counts }, 'Exchanges fetched successfully.')
   )
 })
 

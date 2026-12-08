@@ -25,6 +25,7 @@ import donorService from '../../services/donorService'
 import authService from '../../services/authService'
 import { getAvatarUrl } from '../../utils/imageHelper'
 import AddressAutocompleteInput from '../../components/common/AddressAutocompleteInput'
+import { geocodeAddress } from '../../services/mapsService'
 
 export default function DonorProfile() {
   const { user, updateUser } = useAuth()
@@ -318,14 +319,23 @@ export default function DonorProfile() {
       }
 
       // 2. Save profile information with GPS coordinates
+      let finalCoords = coords
+      if ((finalCoords.lat == null || finalCoords.lng == null) && pickupAddress.trim()) {
+        const geo = await geocodeAddress(pickupAddress.trim())
+        if (geo?.lat != null && geo?.lng != null) {
+          finalCoords = { lat: geo.lat, lng: geo.lng }
+          setCoords(finalCoords)
+        }
+      }
+
       await donorService.updateProfile({
         fullName,
         phone,
         organizationName,
         pickupAddress,
         about,
-        lat: coords.lat,
-        lng: coords.lng,
+        lat: finalCoords.lat,
+        lng: finalCoords.lng,
       })
 
       setSavedProfile({
@@ -334,8 +344,8 @@ export default function DonorProfile() {
         organizationName,
         pickupAddress,
         about,
-        lat: coords.lat,
-        lng: coords.lng,
+        lat: finalCoords.lat,
+        lng: finalCoords.lng,
       })
 
       setSuccessMsg('Profile updated successfully!')
@@ -554,11 +564,18 @@ export default function DonorProfile() {
               <AddressAutocompleteInput
                 label="Pickup Address"
                 value={pickupAddress}
-                onChange={(addr) => setPickupAddress(addr)}
+                onChange={(addr) => {
+                  setPickupAddress(addr)
+                  if (addr !== pickupAddress) {
+                    setCoords({ lat: null, lng: null })
+                  }
+                }}
                 onSelectLocation={(loc) => {
                   setPickupAddress(loc.address)
                   if (loc.lat != null && loc.lng != null) {
                     setCoords({ lat: loc.lat, lng: loc.lng })
+                  } else {
+                    setCoords({ lat: null, lng: null })
                   }
                 }}
                 disabled={!isEditing}

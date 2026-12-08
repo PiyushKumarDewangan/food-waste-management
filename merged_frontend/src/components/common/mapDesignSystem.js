@@ -276,17 +276,17 @@ export function createDraggablePin({ label = 'Drag to adjust' } = {}) {
   return L.divIcon({
     className: 'google-draggable-pin',
     html: `
-      <div style="position: relative; display: flex; flex-direction: column; align-items: center; cursor: grab; filter: drop-shadow(0 6px 14px rgba(234, 67, 53, 0.5)); transform: translate(0, -50%);">
+      <div style="position: relative; width: 42px; height: 52px; display: flex; flex-direction: column; align-items: center; cursor: grab; filter: drop-shadow(0 6px 14px rgba(234, 67, 53, 0.5));">
         <div style="width: 42px; height: 42px; border-radius: 50% 50% 50% 3px; transform: rotate(-45deg); background: linear-gradient(135deg, #ea4335 0%, #c5221f 100%); border: 3px solid #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(60,64,67,0.35);">
           <div style="transform: rotate(45deg); width: 14px; height: 14px; background: #ffffff; border-radius: 50%; box-shadow: inset 0 2px 4px rgba(0,0,0,0.2);"></div>
         </div>
-        <div style="margin-top: -4px; background: #202124; color: #ffffff; font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 6px; letter-spacing: 0.2px; white-space: nowrap; border: 1px solid rgba(255,255,255,0.2); box-shadow: 0 2px 6px rgba(0,0,0,0.3); font-family: Roboto, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+        <div style="position: absolute; top: 54px; left: 50%; transform: translateX(-50%); background: #202124; color: #ffffff; font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 6px; letter-spacing: 0.2px; white-space: nowrap; border: 1px solid rgba(255,255,255,0.2); box-shadow: 0 2px 6px rgba(0,0,0,0.3); font-family: Roboto, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; pointer-events: none;">
           ${label}
         </div>
       </div>
     `,
-    iconSize: [42, 56],
-    iconAnchor: [21, 52],
+    iconSize: [42, 52],
+    iconAnchor: [21, 51],
   })
 }
 

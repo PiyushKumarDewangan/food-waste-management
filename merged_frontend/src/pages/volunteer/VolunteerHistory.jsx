@@ -295,9 +295,12 @@ export default function VolunteerHistory() {
                   const recipient =
                     item.receiver?.organizationName || item.receiver?.fullName || 'Receiver Partner'
                   const isCombined = isCombinedBasket(item)
-                  const title = isCombined ? getCombinedFoodTitle(item) : (item.donation?.title || 'Food Donation')
-                  const qty = isCombined ? getTotalUnits(item) : (item.donation?.quantity || 1)
-                  const unit = isCombined ? 'Servings' : (item.donation?.unit || 'Servings')
+                  const orderItems = getOrderItems(item)
+                  const title = isCombined ? getCombinedFoodTitle(item) : (orderItems[0]?.title || item.donation?.title || 'Food Donation')
+                  const qty = isCombined
+                    ? getTotalUnits(item)
+                    : (orderItems[0]?.requestedQuantity || item.donation?.initialQuantity || item.donation?.quantity || 1)
+                  const unit = isCombined ? 'Items' : (orderItems[0]?.requestedUnit || item.donation?.unit || 'Servings')
                   const distance = item.distance || '3.5 km'
                   const isCompleted = item.status === 'completed'
                   const isCancelled = item.status === 'cancelled'

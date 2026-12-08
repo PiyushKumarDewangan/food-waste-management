@@ -1,4 +1,5 @@
 import React from "react";
+import { Link } from "react-router-dom";
 
 const CTA = () => {
   return (
@@ -38,25 +39,26 @@ const CTA = () => {
               <span className="text-[#2E7D32]">Difference?</span>
             </h2>
             <p className="mt-4 sm:mt-5 text-base sm:text-lg text-slate-600 leading-relaxed">
-              Join 32,500+ community members already reducing food waste and
-              feeding families. It takes less than a minute to get started.
+              Whether you have surplus food to share, an organization serving
+              communities, or time to volunteer — create your free account in
+              under a minute.
             </p>
           </div>
 
           {/* Buttons */}
           <div className="flex flex-col sm:flex-row lg:flex-row gap-3 sm:gap-4 shrink-0">
-            <button
-              type="button"
+            <Link
+              to="/register/account"
               className="w-full sm:w-auto inline-flex items-center justify-center rounded-full bg-[#2E7D32] px-7 py-4 text-base font-semibold text-white shadow-md shadow-[#2E7D32]/20 transition-colors duration-200 hover:bg-[#256628] focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2E7D32]"
             >
               Get Started — It's Free
-            </button>
-            <button
-              type="button"
+            </Link>
+            <a
+              href="#how-it-works"
               className="w-full sm:w-auto inline-flex items-center justify-center rounded-full border-2 border-[#2E7D32] px-7 py-4 text-base font-semibold text-[#2E7D32] transition-colors duration-200 hover:bg-[#2E7D32]/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2E7D32]"
             >
               Learn More
-            </button>
+            </a>
           </div>
         </div>
       </div>

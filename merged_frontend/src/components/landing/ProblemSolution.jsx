@@ -5,8 +5,8 @@ import {
   Package,
   CheckCircle2,
   Briefcase,
-  Zap,
-  Home,
+  Building2,
+  Truck,
   Heart,
 } from "lucide-react";
 import "./ProblemSolution.css";
@@ -20,12 +20,12 @@ const PROBLEM_STATS = [
   {
     icon: Users,
     title: "828M people",
-    subtitle: "Go to bed hungry nightly",
+    subtitle: "Face hunger daily worldwide",
   },
   {
     icon: Package,
-    title: "$1 trillion",
-    subtitle: "Annual economic loss from waste",
+    title: "Coordination gap",
+    subtitle: "Surplus food rarely reaches nearby shelters in time",
   },
 ];
 
@@ -33,22 +33,22 @@ const SOLUTION_STEPS = [
   {
     icon: Briefcase,
     title: "Food Donor",
-    subtitle: "Lists surplus food",
+    subtitle: "Posts surplus food & pickup window",
   },
   {
-    icon: Zap,
-    title: "FoodShare Platform",
-    subtitle: "Smart matching & notifications",
+    icon: Building2,
+    title: "Verified Receiver",
+    subtitle: "NGOs & shelters browse and request meals",
   },
   {
-    icon: Home,
-    title: "NGO / Shelter",
-    subtitle: "Browses & requests food",
+    icon: Truck,
+    title: "Volunteer Dispatch",
+    subtitle: "Picks up & delivers with live map tracking",
   },
   {
     icon: Heart,
-    title: "People In Need",
-    subtitle: "Receive fresh meals",
+    title: "Communities Fed",
+    subtitle: "Receive fresh meals safely on time",
   },
 ];
 
@@ -124,9 +124,9 @@ const ProblemSolution = () => {
             </h3>
 
             <p className="text-sm sm:text-base text-gray-600 leading-relaxed mb-5">
-              FoodShare bridges the gap with real-time matching, verified
-              networks, and seamless coordination between food sources and
-              recipients.
+              FoodShare bridges the gap between donors, verified NGOs, and
+              volunteers with real-time listings, request approvals, and
+              tracked deliveries.
             </p>
 
             <div className="flex-1 flex flex-col justify-between gap-3 relative">

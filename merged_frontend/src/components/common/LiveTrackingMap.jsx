@@ -72,6 +72,8 @@ export default function LiveTrackingMap({
   pickupCoords,
   dropoffCoords,
   volunteerCoords,
+  volunteerBaseCoords = null,
+  volunteerBaseAddress = '',
   pickupAddress = 'Donor Pickup Location',
   dropoffAddress = 'Receiver Delivery Address',
   volunteerName = 'Volunteer Courier',
@@ -115,23 +117,16 @@ export default function LiveTrackingMap({
   ].includes(status)
 
   // Leg switcher:
-  // - Donor: Can toggle between Stage 1 (Courier arrival) and Stage 2 (Delivery to receiver)
-  // - Receiver: Always focuses on delivery to receiver (Stage 2)
-  // - Volunteer: Automatically tracks active phase
+  // - Donor & Volunteer: Can toggle between Leg 1 (Courier -> Donor) and Leg 2 (Donor/Courier -> Receiver)
+  //   Defaults to Leg 1 before handover and automatically switches to Leg 2 after handover
+  // - Receiver: Always focuses on delivery to receiver (Leg 2)
   const [selectedLeg, setSelectedLeg] = useState(isPostHandover ? 'dropoff' : 'pickup')
 
   useEffect(() => {
     setSelectedLeg(isPostHandover ? 'dropoff' : 'pickup')
   }, [isPostHandover, status])
 
-  const activeLeg =
-    userRole === 'donor'
-      ? selectedLeg
-      : userRole === 'receiver'
-      ? 'dropoff'
-      : isPostHandover
-      ? 'dropoff'
-      : 'pickup'
+  const activeLeg = userRole === 'receiver' ? 'dropoff' : selectedLeg
 
   // Sanitize receiver drop-off address to display true neighborhood (Tikrapara / Mahamai Para) and prevent clinic misrouting
   const displayDropoffAddress = useMemo(() => {
@@ -142,10 +137,9 @@ export default function LiveTrackingMap({
     if (
       !clean ||
       clean.toLowerCase() === 'receiver delivery address' ||
-      clean.toLowerCase() === 'receiver address' ||
-      clean.toLowerCase().includes('mowa')
+      clean.toLowerCase() === 'receiver address'
     ) {
-      return 'Pujari Nagar, Mahamai Para, Tikrapara, Raipur'
+      return 'Receiver Delivery Address'
     }
     return clean
   }, [dropoffAddress])
@@ -159,6 +153,14 @@ export default function LiveTrackingMap({
     dropoff:
       dropoffCoords?.lat != null && dropoffCoords?.lng != null
         ? { lat: Number(dropoffCoords.lat), lng: Number(dropoffCoords.lng) }
+        : null,
+    volunteer:
+      volunteerCoords?.lat != null && volunteerCoords?.lng != null
+        ? { lat: Number(volunteerCoords.lat), lng: Number(volunteerCoords.lng) }
+        : null,
+    base:
+      volunteerBaseCoords?.lat != null && volunteerBaseCoords?.lng != null
+        ? { lat: Number(volunteerBaseCoords.lat), lng: Number(volunteerBaseCoords.lng) }
         : null,
   })
 
@@ -174,9 +176,23 @@ export default function LiveTrackingMap({
         dropoffCoords?.lat != null && dropoffCoords?.lng != null
           ? { lat: Number(dropoffCoords.lat), lng: Number(dropoffCoords.lng) }
           : null
+      let b =
+        volunteerBaseCoords?.lat != null && volunteerBaseCoords?.lng != null
+          ? { lat: Number(volunteerBaseCoords.lat), lng: Number(volunteerBaseCoords.lng) }
+          : null
+      let v =
+        volunteerCoords?.lat != null && volunteerCoords?.lng != null
+          ? { lat: Number(volunteerCoords.lat), lng: Number(volunteerCoords.lng) }
+          : b
 
-      // If coordinates are in Mowa (lat > 21.26 && lng > 81.65) but destination is Tikrapara/Mahamai Para, snap to Tikrapara!
-      if (d && d.lat > 21.26 && d.lng > 81.65) {
+      const dropLower = (displayDropoffAddress || '').toLowerCase()
+      const explicitlyTikrapara =
+        dropLower.includes('tikrapara') ||
+        dropLower.includes('pujari nagar') ||
+        dropLower.includes('mahamai para')
+
+      // Only snap Mowa-area clinic coords if the user's address explicitly says Tikrapara/Pujari Nagar/Mahamai Para
+      if (explicitlyTikrapara && d && d.lat > 21.26 && d.lng > 81.65) {
         d = { lat: 21.2273925, lng: 81.6357026 }
       }
 
@@ -202,14 +218,23 @@ export default function LiveTrackingMap({
         if (displayDropoffAddress && displayDropoffAddress !== 'Receiver Delivery Address') {
           const geoD = await geocodeAddress(displayDropoffAddress)
           if (geoD && !isCancelled) {
-            // Guard against Google returning Mowa clinics
-            if (geoD.lat > 21.26 && geoD.lng > 81.65) {
+            if (explicitlyTikrapara && geoD.lat > 21.26 && geoD.lng > 81.65) {
               d = { lat: 21.2273925, lng: 81.6357026 }
             } else {
               d = { lat: geoD.lat, lng: geoD.lng }
             }
           }
         }
+      }
+
+      if (!b && volunteerBaseAddress && volunteerBaseAddress.trim().length >= 2) {
+        const geoV = await geocodeAddress(volunteerBaseAddress.trim())
+        if (geoV && !isCancelled) {
+          b = { lat: geoV.lat, lng: geoV.lng }
+        }
+      }
+      if (!v && b) {
+        v = b
       }
 
       if (!p) {
@@ -222,11 +247,11 @@ export default function LiveTrackingMap({
       }
 
       if (!d) {
-        d = { lat: 21.2273925, lng: 81.6357026 }
+        d = b || p || DEFAULT_CENTER
       }
 
       if (!isCancelled) {
-        setResolvedCoords({ pickup: p, dropoff: d })
+        setResolvedCoords({ pickup: p, dropoff: d, volunteer: v, base: b })
       }
     }
 
@@ -240,8 +265,13 @@ export default function LiveTrackingMap({
     pickupCoords?.lng,
     dropoffCoords?.lat,
     dropoffCoords?.lng,
+    volunteerCoords?.lat,
+    volunteerCoords?.lng,
+    volunteerBaseCoords?.lat,
+    volunteerBaseCoords?.lng,
     pickupAddress,
     displayDropoffAddress,
+    volunteerBaseAddress,
   ])
 
   const finalPickup = resolvedCoords.pickup || DEFAULT_CENTER
@@ -254,6 +284,13 @@ export default function LiveTrackingMap({
         lat: Number(volunteerCoords.lat),
         lng: Number(volunteerCoords.lng),
         heading: volunteerCoords.heading ?? null,
+      }
+    }
+    if (resolvedCoords.volunteer?.lat != null && resolvedCoords.volunteer?.lng != null) {
+      return {
+        lat: Number(resolvedCoords.volunteer.lat),
+        lng: Number(resolvedCoords.volunteer.lng),
+        heading: null,
       }
     }
     // Realistic interpolation if courier is active but GPS watch is connecting
@@ -276,12 +313,21 @@ export default function LiveTrackingMap({
     volunteerCoords?.lat,
     volunteerCoords?.lng,
     volunteerCoords?.heading,
+    resolvedCoords.volunteer?.lat,
+    resolvedCoords.volunteer?.lng,
     status,
     finalPickup.lat,
     finalPickup.lng,
     finalDropoff.lat,
     finalDropoff.lng,
   ])
+
+  const leg1Origin = useMemo(() => {
+    if (isPostHandover && resolvedCoords.base) {
+      return resolvedCoords.base
+    }
+    return validCourier || resolvedCoords.base || null
+  }, [isPostHandover, resolvedCoords.base, validCourier])
 
   // 2. Fetch Road Routing Geometry (OSRM / Google Routes)
   useEffect(() => {
@@ -290,13 +336,13 @@ export default function LiveTrackingMap({
     async function fetchRoadRoute() {
       let originLat, originLng, destLat, destLng, originAddr, destAddr
 
-      if (activeLeg === 'pickup' && validCourier) {
-        // Stage 1 Leg: Courier GPS -> Donor Pickup
-        originLat = validCourier.lat
-        originLng = validCourier.lng
+      if (activeLeg === 'pickup' && leg1Origin) {
+        // Stage 1 Leg: Courier Base / GPS -> Donor Pickup
+        originLat = leg1Origin.lat
+        originLng = leg1Origin.lng
         destLat = finalPickup.lat
         destLng = finalPickup.lng
-        originAddr = 'Volunteer Courier'
+        originAddr = volunteerBaseAddress || 'Volunteer Courier'
         destAddr = pickupAddress
       } else {
         // Stage 2 Leg: If courier is in transit, route from Courier -> Receiver; otherwise Donor -> Receiver
@@ -366,7 +412,15 @@ export default function LiveTrackingMap({
             Math.sin(dLon / 2)
         const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
         const dist = Number((R * c).toFixed(1))
-        const eta = Math.max(5, Math.round((dist / 30) * 60) + 3)
+        const lowerMode = (volunteerTransport || '').toLowerCase()
+        const speedKmh = lowerMode.includes('walk')
+          ? 4.8
+          : lowerMode.includes('bike') || lowerMode.includes('bicycle')
+          ? 14
+          : lowerMode.includes('motorcycle')
+          ? 36
+          : 35
+        const eta = Math.max(1, Math.round((dist / speedKmh) * 60))
         setRouteInfo({ distanceKm: dist, etaMinutes: eta })
         setRoadPolylinePoints(null)
       }
@@ -385,8 +439,11 @@ export default function LiveTrackingMap({
     finalDropoff.lng,
     validCourier?.lat,
     validCourier?.lng,
+    leg1Origin?.lat,
+    leg1Origin?.lng,
     pickupAddress,
     dropoffAddress,
+    volunteerBaseAddress,
     volunteerTransport,
     isPostHandover,
   ])
@@ -489,9 +546,9 @@ export default function LiveTrackingMap({
 
     // Dual-Layer Polyline
     let fallbackPoints = []
-    if (activeLeg === 'pickup' && validCourier) {
+    if (activeLeg === 'pickup' && leg1Origin) {
       fallbackPoints = [
-        [validCourier.lat, validCourier.lng],
+        [leg1Origin.lat, leg1Origin.lng],
         [finalPickup.lat, finalPickup.lng],
       ]
     } else {
@@ -523,6 +580,9 @@ export default function LiveTrackingMap({
     // Camera adjustment:
     // On initial load or leg switch, frame the full route so the user immediately sees all points and road lines
     const allPoints = [...routeCoords, [finalPickup.lat, finalPickup.lng], [finalDropoff.lat, finalDropoff.lng]]
+    if (leg1Origin && activeLeg === 'pickup') {
+      allPoints.push([leg1Origin.lat, leg1Origin.lng])
+    }
     if (!hasFittedInitialBoundsRef.current) {
       fitMapBounds(map, allPoints, { padding: [60, 60], maxZoom: 15 })
       hasFittedInitialBoundsRef.current = true
@@ -591,31 +651,30 @@ export default function LiveTrackingMap({
 
   // External GPS launcher with high-precision coordinates
   const openExternalRoute = (targetType = 'pickup') => {
-    let destLat, destLng, destAddr
-    if (targetType === 'pickup') {
-      destLat = finalPickup.lat
-      destLng = finalPickup.lng
-      destAddr = pickupAddress
-    } else {
-      destLat = finalDropoff.lat
-      destLng = finalDropoff.lng
-      destAddr = displayDropoffAddress
-    }
-
     const travelMode =
       volunteerTransport === 'walking'
         ? 'walking'
         : volunteerTransport === 'bicycle'
         ? 'bicycling'
-        : volunteerTransport === 'motorcycle'
-        ? 'two_wheeler'
         : 'driving'
 
-    // If courier GPS is known, set exact origin coordinates; otherwise omit origin so Google Maps uses device GPS directly!
+    let originLat, originLng, destLat, destLng
+    if (targetType === 'pickup') {
+      // Leg 1: Volunteer base / live GPS -> Donor pickup
+      originLat = leg1Origin?.lat ?? null
+      originLng = leg1Origin?.lng ?? null
+      destLat = finalPickup.lat
+      destLng = finalPickup.lng
+    } else {
+      // Leg 2: Donor pickup -> Receiver drop-off
+      originLat = finalPickup.lat
+      originLng = finalPickup.lng
+      destLat = finalDropoff.lat
+      destLng = finalDropoff.lng
+    }
+
     const originPart =
-      validCourier?.lat != null && validCourier?.lng != null
-        ? `&origin=${validCourier.lat},${validCourier.lng}`
-        : ''
+      originLat != null && originLng != null ? `&origin=${originLat},${originLng}` : ''
 
     const destCoord = `${destLat},${destLng}`
     const url = `https://www.google.com/maps/dir/?api=1${originPart}&destination=${destCoord}&travelmode=${travelMode}`
@@ -699,8 +758,8 @@ export default function LiveTrackingMap({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                {/* Compact Leg Switcher for Donor */}
-                {userRole === 'donor' && (
+                {/* Compact Leg Switcher for Donor and Volunteer */}
+                {(userRole === 'donor' || userRole === 'volunteer') && (
                   <div className="flex items-center gap-0.5 bg-[#f1f3f4] p-0.5 rounded-lg shrink-0">
                     <button
                       type="button"

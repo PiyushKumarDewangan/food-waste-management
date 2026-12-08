@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { MapPin, Search, Loader2, X, CheckCircle2, Crosshair } from 'lucide-react'
-import { getAddressSuggestions, getPlaceLocation } from '../../services/mapsService'
+import { getAddressSuggestions, getPlaceLocation, reverseGeocodeCoords } from '../../services/mapsService'
 import LocationPickerModal from './LocationPickerModal'
 
 export default function AddressAutocompleteInput({
@@ -94,12 +94,15 @@ export default function AddressAutocompleteInput({
     if (onChange) onChange(selectedText)
 
     try {
-      const details = await getPlaceLocation(suggestion.placeId)
+      const details = await getPlaceLocation(suggestion.placeId, suggestion)
       if (details && details.lat != null && details.lng != null) {
+        const resolvedAddress = details.address || selectedText
+        setInputValue(resolvedAddress)
         setHasVerifiedCoords(true)
+        if (onChange) onChange(resolvedAddress)
         if (onSelectLocation) {
           onSelectLocation({
-            address: details.address || selectedText,
+            address: resolvedAddress,
             lat: details.lat,
             lng: details.lng,
             name: details.name,
@@ -132,17 +135,22 @@ export default function AddressAutocompleteInput({
 
     setLocating(true)
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
+      async (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(6))
         const lng = Number(pos.coords.longitude.toFixed(6))
+
+        let addressText = `GPS Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`
+        try {
+          const geo = await reverseGeocodeCoords(lat, lng)
+          if (geo?.address) {
+            addressText = geo.address
+          }
+        } catch (err) {
+          console.warn('GPS reverse geocode error:', err)
+        }
+
         setHasVerifiedCoords(true)
         setLocating(false)
-
-        // If input already has a name, keep it, otherwise show coordinates label
-        const addressText = inputValue && inputValue.trim().length > 3
-          ? inputValue
-          : `GPS Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`
-
         setInputValue(addressText)
         if (onChange) onChange(addressText)
         if (onSelectLocation) {
@@ -350,6 +358,7 @@ export default function AddressAutocompleteInput({
         onClose={() => setIsPinModalOpen(false)}
         initialCoords={currentCoords}
         initialAddress={inputValue}
+        shouldGeocodeInitial={!hasVerifiedCoords && Boolean(inputValue?.trim())}
         onConfirm={handleConfirmPinLocation}
         title={label ? `Pin Location for ${label}` : 'Pin Exact Location on Map'}
       />

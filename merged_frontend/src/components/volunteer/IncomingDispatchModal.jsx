@@ -81,9 +81,11 @@ export default function IncomingDispatchModal({ isOpen, onClose, onAccept, deliv
 
   const isCombined = isCombinedBasket(delivery)
   const items = getOrderItems(delivery)
-  const servings = isCombined ? getTotalUnits(delivery) : (delivery.donation?.quantity || delivery.servings || 1)
-  const unit = isCombined ? 'Servings' : (delivery.donation?.unit || 'Servings')
-  const title = isCombined ? getCombinedFoodTitle(delivery) : (delivery.donation?.title || delivery.title || 'Food Donation')
+  const servings = isCombined
+    ? getTotalUnits(delivery)
+    : (items[0]?.requestedQuantity || delivery.servings || delivery.donation?.initialQuantity || delivery.donation?.quantity || 1)
+  const unit = isCombined ? 'Items' : (items[0]?.requestedUnit || delivery.donation?.unit || 'Servings')
+  const title = isCombined ? getCombinedFoodTitle(delivery) : (items[0]?.title || delivery.donation?.title || delivery.title || 'Food Donation')
   const pickupDistance = delivery.distance || '~1.5 km away'
   const approxWeight = getPackageWeightKg(servings, unit)
 

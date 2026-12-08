@@ -7,8 +7,8 @@ const NAV_LINKS = [
   { label: "Home", href: "#home" },
   { label: "About", href: "#about" },
   { label: "How It Works", href: "#how-it-works" },
+  { label: "Roles", href: "#get-started" },
   { label: "Features", href: "#features" },
-  { label: "Impact", href: "#impact" },
 ];
 
 const Navbar = () => {
@@ -91,13 +91,17 @@ const Navbar = () => {
           <div className="flex flex-col gap-3 mt-4">
             <Link
               to="/login"
+              onClick={closeMenu}
               className="text-gray-800 font-semibold hover:text-primary transition-colors"
             >
               Login
             </Link>
-            <a href="#get-started"
-            className="bg-primary hover:bg-primary-dark text-white font-semibold px-6 py-2.5 rounded-full shadow-md transition-colors"
-            >Get Started
+            <a
+              href="#get-started"
+              onClick={closeMenu}
+              className="bg-primary hover:bg-primary-dark text-white font-semibold px-6 py-2.5 rounded-full shadow-md transition-colors text-center"
+            >
+              Get Started
             </a>
           </div>
         </div>

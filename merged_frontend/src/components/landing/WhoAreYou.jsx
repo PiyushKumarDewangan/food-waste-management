@@ -14,7 +14,7 @@ const roles = [
     emoji: "🍽️",
     title: "Receiver",
     description:
-      "Individuals, shelters, food banks — discover free, fresh food donations listed near you and claim what your community needs.",
+      "Verified NGOs, shelters, and food banks — discover fresh food donations listed nearby and request what your community needs.",
     cta: "Find Food",
     bgColor: "bg-[#FDF0CE]",
     ctaColor: "text-[#E68A2E]",
@@ -72,7 +72,7 @@ const WhoAreYou = () => {
               </p>
 
               <Link
-                to="/login"
+                to="/register/account"
                 className={`inline-flex items-center gap-2 font-semibold ${role.ctaColor} hover:gap-3 transition-all duration-200`}
               >
                 {role.cta}
@@ -81,6 +81,21 @@ const WhoAreYou = () => {
             </div>
           ))}
         </div>
+
+        {/* Admin verification & oversight note */}
+        <p className="mt-10 text-sm text-slate-500">
+          Backed by{" "}
+          <span className="font-semibold text-[#2E7D32]">
+            Admin verification &amp; oversight
+          </span>{" "}
+          to keep donations safe and trusted &middot;{" "}
+          <Link
+            to="/login"
+            className="font-semibold text-[#2E7D32] hover:underline"
+          >
+            Admin Sign In
+          </Link>
+        </p>
       </div>
     </section>
   );

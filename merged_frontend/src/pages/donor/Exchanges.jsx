@@ -370,8 +370,15 @@ export default function Exchanges() {
                         </h3>
                         <span className="text-xs text-gray-500 font-medium shrink-0">
                           • {isCombinedBasket(exchange)
-                            ? `${getTotalUnits(exchange)} Servings`
-                            : formatQuantityUnit(donation.quantity, donation.unit)}
+                            ? `${getTotalUnits(exchange)} Items`
+                            : formatQuantityUnit(
+                                exchange.items?.[0]?.requestedQuantity ??
+                                  exchange.request?.requestedQuantity ??
+                                  (donation.quantity > 0 ? donation.quantity : donation.initialQuantity ?? 1),
+                                exchange.items?.[0]?.requestedUnit ||
+                                  exchange.request?.requestedUnit ||
+                                  donation.unit
+                              )}
                         </span>
                       </div>
                       <p className="text-xs text-gray-600 mt-0.5">
@@ -662,7 +669,9 @@ export default function Exchanges() {
                     <LiveTrackingMap
                       pickupCoords={exchange.pickupCoords || (donation.lat ? { lat: donation.lat, lng: donation.lng } : null)}
                       dropoffCoords={exchange.dropoffCoords}
-                      volunteerCoords={exchange.volunteerCoords}
+                      volunteerCoords={exchange.volunteerCoords || exchange.volunteerBaseCoords}
+                      volunteerBaseCoords={exchange.volunteerBaseCoords}
+                      volunteerBaseAddress={exchange.volunteerBaseAddress || ''}
                       pickupAddress={exchange.pickupAddress || donation.pickupAddress || 'Donor Pickup'}
                       dropoffAddress={
                         exchange.dropoffAddress &&

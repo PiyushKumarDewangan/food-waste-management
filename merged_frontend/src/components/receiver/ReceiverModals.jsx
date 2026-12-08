@@ -16,7 +16,7 @@ import {
   Check,
 } from 'lucide-react'
 import { getFoodImageUrl, handleImageError } from '../../utils/imageHelper'
-import { getCombinedFoodTitle, getOrderItems } from '../../utils/unitHelper'
+import { getCombinedFoodTitle, getOrderItems, formatUnit } from '../../utils/unitHelper'
 import CombinedItemsBreakdown from '../common/CombinedItemsBreakdown'
 
 // 1. Floating Round Help Button + Help Modal
@@ -95,6 +95,7 @@ export function RequestFoodModal({ listing, isOpen, onClose, onSubmit, isSubmitt
   if (!isOpen || !listing) return null
 
   const maxServings = listing.servings || listing.quantity || 1
+  const unitLabel = formatUnit(listing.unit)
   const [servings, setServings] = useState(Math.min(10, maxServings))
   const [deliveryMethod, setDeliveryMethod] = useState(
     listing.deliveryOptions?.includes('volunteer') ? 'volunteer_delivery' : 'direct_pickup'
@@ -110,11 +111,11 @@ export function RequestFoodModal({ listing, isOpen, onClose, onSubmit, isSubmitt
     setError('')
     const numServings = Number(servings)
     if (!numServings || numServings <= 0) {
-      setError('Please specify at least 1 serving.')
+      setError(`Please specify at least 1 ${unitLabel.toLowerCase()}.`)
       return
     }
     if (numServings > maxServings) {
-      setError(`Maximum available servings is ${maxServings}.`)
+      setError(`Maximum available is ${maxServings} ${unitLabel}.`)
       return
     }
 
@@ -166,7 +167,7 @@ export function RequestFoodModal({ listing, isOpen, onClose, onSubmit, isSubmitt
             <h4 className="text-sm font-bold text-gray-900 truncate">{listing.title}</h4>
             <p className="text-xs text-gray-500">{listing.distance} · {listing.pickupWindow}</p>
             <span className="inline-block text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full mt-1">
-              Available: {maxServings} {listing.unit || 'servings'}
+              Available: {maxServings} {unitLabel}
             </span>
           </div>
         </div>
@@ -180,7 +181,7 @@ export function RequestFoodModal({ listing, isOpen, onClose, onSubmit, isSubmitt
         <form onSubmit={handleFormSubmit} className="space-y-3.5 text-xs">
           <div>
             <label className="block font-semibold text-gray-700 mb-1">
-              Servings Needed (max {maxServings})
+              Quantity Needed ({unitLabel} · max {maxServings})
             </label>
             <input
               type="number"
@@ -678,7 +679,9 @@ export function OrderDetailsModal({ order, isOpen, onClose, onCallCourier }) {
           <div className="p-3 bg-gray-50 rounded-xl space-y-1">
             <p className="text-xs font-bold text-gray-900">{getCombinedFoodTitle(order)}</p>
             <CombinedItemsBreakdown items={getOrderItems(order)} />
-            <p className="text-gray-500">{order.servings} servings · {order.donorName || order.donor}</p>
+            <p className="text-gray-500">
+              {order.servings} {formatUnit(order.unit)} · {order.donorName || order.donor}
+            </p>
           </div>
 
           <div className="grid grid-cols-2 gap-3">

@@ -1,11 +1,12 @@
 import React from "react";
+import { Link } from "react-router-dom";
 
 const features = [
   {
     emoji: "🔒",
-    title: "Secure Authentication",
+    title: "Role-Based Portals & Verification",
     description:
-      "Role-based access with JWT tokens, 2FA support, and encrypted user data for complete privacy.",
+      "Dedicated dashboards for Donors, Receivers, Volunteers, and Admins with document verification and secure JWT authentication.",
     iconBg: "bg-[#D7EEDB]",
     accent: "text-[#2E7D32]",
   },
@@ -13,39 +14,39 @@ const features = [
     emoji: "📦",
     title: "Food Donation Management",
     description:
-      "Intuitive dashboard to list, track, and manage food donations with expiry alerts and categories.",
+      "Intuitive donor dashboard to list, track, and manage surplus food with categories, serving counts, and expiry windows.",
     iconBg: "bg-[#FFE7C2]",
     accent: "text-[#E68A2E]",
   },
   {
-    emoji: "🚚",
-    title: "NGO Request Tracking",
+    emoji: "🧺",
+    title: "Smart Browse & Basket Requests",
     description:
-      "Real-time request pipeline from submission to approval to delivery with status updates.",
+      "Verified NGOs filter nearby food donations, add multiple items to a request basket, and track approval status in real time.",
     iconBg: "bg-[#D7EEDB]",
     accent: "text-[#2E7D32]",
   },
   {
-    emoji: "🔔",
-    title: "Real-Time Notifications",
+    emoji: "🚚",
+    title: "Volunteer Dispatch & Live Map",
     description:
-      "Instant push and email alerts for new listings, request approvals, and pickup reminders.",
+      "Volunteers accept nearby pickups based on transport type and availability, with live map routing and verified handoffs.",
     iconBg: "bg-[#FFE7C2]",
     accent: "text-[#E68A2E]",
   },
   {
     emoji: "📊",
-    title: "Analytics Dashboard",
+    title: "Impact & History Insights",
     description:
-      "Visual insights into donation trends, meals saved, most active donors, and community impact.",
+      "Visual summaries of meals shared, completed exchanges, and delivery history across donor, receiver, and volunteer portals.",
     iconBg: "bg-[#D7EEDB]",
     accent: "text-[#2E7D32]",
   },
   {
     emoji: "⚙️",
-    title: "Admin Control Panel",
+    title: "Admin Verification & Control",
     description:
-      "Full platform oversight — manage users, verify NGOs, moderate listings, and generate reports.",
+      "Full platform oversight — verify receiver documents, monitor listings and deliveries, and review user reports.",
     iconBg: "bg-[#FFE7C2]",
     accent: "text-[#E68A2E]",
   },
@@ -94,13 +95,13 @@ const Features = () => {
                 {feature.description}
               </p>
 
-              <a
-                href="#"
+              <Link
+                to="/register/account"
                 className={`inline-flex items-center gap-2 text-sm font-semibold ${feature.accent} hover:gap-3 transition-all duration-200`}
               >
-                Learn more
+                Get started
                 <span aria-hidden="true">→</span>
-              </a>
+              </Link>
             </div>
           ))}
         </div>

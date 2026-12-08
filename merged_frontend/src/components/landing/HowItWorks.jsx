@@ -1,39 +1,39 @@
 import React from "react";
-import { Briefcase, Monitor, CheckCircle2, ShoppingCart, ArrowRight } from "lucide-react";
+import { PlusCircle, Search, CheckCircle2, Truck, ArrowRight } from "lucide-react";
 import "./HowItWorks.css";
 
 const STEPS = [
   {
     step: "STEP 01",
     number: "01",
-    icon: Briefcase,
-    title: "Donate Food",
+    icon: PlusCircle,
+    title: "List Surplus Food",
     description:
-      "Add surplus food details — quantity, type, and pickup time — in just seconds from your dashboard.",
+      "Donors add food details — category, servings, expiry window, and pickup address — in seconds from their dashboard.",
   },
   {
     step: "STEP 02",
     number: "02",
-    icon: Monitor,
-    title: "NGO Requests",
+    icon: Search,
+    title: "Browse & Request",
     description:
-      "Verified NGOs browse available food listings and submit requests that match their current needs.",
+      "Verified NGOs and shelters browse nearby listings, build a request basket, and choose self-pickup or delivery.",
   },
   {
     step: "STEP 03",
     number: "03",
     icon: CheckCircle2,
-    title: "Approval",
+    title: "Approve & Dispatch",
     description:
-      "Donors review requests and approve with one click. Automatic notifications keep everyone in sync.",
+      "Donors approve requests in one click, and nearby volunteers are notified to accept and pick up the donation.",
   },
   {
     step: "STEP 04",
     number: "04",
-    icon: ShoppingCart,
-    title: "Food Delivered",
+    icon: Truck,
+    title: "Tracked Delivery",
     description:
-      "Coordinated pickup ensures food reaches people in need — fresh, on time, and with zero waste.",
+      "Live map tracking and verified handoffs ensure surplus meals reach communities fresh, on time, and with zero waste.",
   },
 ];
 

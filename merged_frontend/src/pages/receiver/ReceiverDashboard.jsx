@@ -19,6 +19,7 @@ import { getFoodImageUrl, handleImageError } from '../../utils/imageHelper'
 import PhoneContactModal from '../../components/common/PhoneContactModal'
 import { getFoodHeading, getCombinedFoodTitle, getOrderItems } from '../../utils/unitHelper'
 import CombinedItemsBreakdown from '../../components/common/CombinedItemsBreakdown'
+import LiveTrackingMap from '../../components/common/LiveTrackingMap'
 
 export default function ReceiverDashboard() {
   const navigate = useNavigate()
@@ -499,6 +500,25 @@ export default function ReceiverDashboard() {
                   )}
                 </div>
               )}
+
+              {/* Live Route Tracking Map (Donor -> Receiver) */}
+              <div className="pt-1">
+                <LiveTrackingMap
+                  pickupCoords={activeDelivery.pickupCoords}
+                  dropoffCoords={activeDelivery.dropoffCoords}
+                  volunteerCoords={activeDelivery.volunteerCoords}
+                  volunteerBaseCoords={activeDelivery.volunteerBaseCoords}
+                  volunteerBaseAddress={activeDelivery.volunteerBaseAddress || ''}
+                  pickupAddress={activeDelivery.pickupAddress || 'Donor Pickup Location'}
+                  dropoffAddress={activeDelivery.dropoffAddress || 'Receiver Delivery Address'}
+                  volunteerName={activeDelivery.courier?.name || 'Volunteer Courier'}
+                  volunteerTransport={activeDelivery.courier?.transport || 'motorcycle'}
+                  status={activeDelivery.status}
+                  height="320px"
+                  showExternalNav={true}
+                  userRole="receiver"
+                />
+              </div>
             </div>
           ) : latestCancelledDelivery && !dismissedCancelled ? (
             <div className="p-4 sm:p-5 rounded-2xl bg-red-50/70 border border-red-200 space-y-3 relative">

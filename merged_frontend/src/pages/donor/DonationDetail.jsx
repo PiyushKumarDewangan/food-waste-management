@@ -220,7 +220,10 @@ export default function DonationDetail() {
                 Quantity
               </span>
               <p className="text-sm font-bold text-gray-900">
-                {formatQuantityUnit(donation.quantity, donation.unit)}
+                {formatQuantityUnit(
+                  donation.quantity > 0 ? donation.quantity : (donation.initialQuantity || donation.quantity),
+                  donation.unit
+                )}
               </p>
             </div>
 

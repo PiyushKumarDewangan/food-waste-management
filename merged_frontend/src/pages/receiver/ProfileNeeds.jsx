@@ -21,6 +21,7 @@ import receiverService from '../../services/receiverService'
 import authService from '../../services/authService'
 import { getAvatarUrl } from '../../utils/imageHelper'
 import AddressAutocompleteInput from '../../components/common/AddressAutocompleteInput'
+import { geocodeAddress } from '../../services/mapsService'
 
 export default function ProfileNeeds() {
   const { user, updateUser } = useAuth()
@@ -51,6 +52,8 @@ export default function ProfileNeeds() {
     organizationName: '',
     dropoffAddress: '',
     about: '',
+    lat: null,
+    lng: null,
   })
 
   // Pending photo upload state
@@ -153,6 +156,8 @@ export default function ProfileNeeds() {
           organizationName: initialOrg,
           dropoffAddress: initialAddress,
           about: initialAbout,
+          lat: p.lat ?? null,
+          lng: p.lng ?? null,
         })
 
         if (p.capacity) {
@@ -229,6 +234,7 @@ export default function ProfileNeeds() {
     setOrganizationName(savedSnapshot.organizationName)
     setDropoffAddress(savedSnapshot.dropoffAddress)
     setAbout(savedSnapshot.about)
+    setCoords({ lat: savedSnapshot.lat ?? null, lng: savedSnapshot.lng ?? null })
 
     // Revert photo preview
     if (previewUrl && previewUrl.startsWith('blob:')) {
@@ -271,6 +277,15 @@ export default function ProfileNeeds() {
       }
 
       // 2. Save profile updates
+      let finalCoords = coords
+      if ((finalCoords.lat == null || finalCoords.lng == null) && dropoffAddress.trim()) {
+        const geo = await geocodeAddress(dropoffAddress.trim())
+        if (geo?.lat != null && geo?.lng != null) {
+          finalCoords = { lat: geo.lat, lng: geo.lng }
+          setCoords(finalCoords)
+        }
+      }
+
       const payload = {
         organizationName,
         contactPerson: fullName,
@@ -279,9 +294,9 @@ export default function ProfileNeeds() {
         dropoffAddress,
         about,
       }
-      if (coords.lat != null && coords.lng != null) {
-        payload.lat = coords.lat
-        payload.lng = coords.lng
+      if (finalCoords.lat != null && finalCoords.lng != null) {
+        payload.lat = finalCoords.lat
+        payload.lng = finalCoords.lng
       }
 
       await receiverService.updateProfile(payload)
@@ -294,6 +309,8 @@ export default function ProfileNeeds() {
         organizationName,
         dropoffAddress,
         about,
+        lat: finalCoords.lat ?? null,
+        lng: finalCoords.lng ?? null,
       })
 
       if (updateUser) {
@@ -626,11 +643,18 @@ export default function ProfileNeeds() {
               <AddressAutocompleteInput
                 label="Drop-off Address"
                 value={dropoffAddress}
-                onChange={(addr) => setDropoffAddress(addr)}
+                onChange={(addr) => {
+                  setDropoffAddress(addr)
+                  if (addr !== dropoffAddress) {
+                    setCoords({ lat: null, lng: null })
+                  }
+                }}
                 onSelectLocation={(loc) => {
                   setDropoffAddress(loc.address)
                   if (loc.lat != null && loc.lng != null) {
                     setCoords({ lat: loc.lat, lng: loc.lng })
+                  } else {
+                    setCoords({ lat: null, lng: null })
                   }
                 }}
                 disabled={!isEditing}

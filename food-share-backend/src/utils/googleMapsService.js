@@ -198,13 +198,86 @@ export async function geocodeAddress(address) {
     }
   }
 
-  // 3. Known fallback if API call unavailable or not matched
+  // 3. OpenStreetMap Nominatim forward search fallback (before broad city centroids)
+  try {
+    const osmSearchUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=en&q=${encodeURIComponent(
+      cleanAddr
+    )}`
+    const osmRes = await fetch(osmSearchUrl, {
+      headers: { 'User-Agent': 'FoodShare-App/1.0 (contact@foodshare.local)' },
+    })
+    if (osmRes.ok) {
+      const osmData = await osmRes.json()
+      const first = Array.isArray(osmData) ? osmData[0] : null
+      if (first && first.lat != null && first.lon != null) {
+        const result = {
+          lat: Number(first.lat),
+          lng: Number(first.lon),
+          formattedAddress: first.display_name || cleanAddr,
+        }
+        setCached(cacheKey, result)
+        return result
+      }
+    }
+  } catch (err) {
+    console.warn('Nominatim forward geocode fallback warning:', err.message)
+  }
+
+  // 4. Known fallback if API calls unavailable or not matched
   if (knownMatch) {
     setCached(cacheKey, knownMatch)
     return knownMatch
   }
 
   return null
+}
+
+/**
+ * Ensures saved profile coordinates actually match the entered address
+ * (e.g. prevents stale laptop Sector 4 GPS coords from sticking to a Sector 10 or Raipur address).
+ */
+export async function ensureAccurateProfileCoords(address, lat, lng) {
+  const hasCoords = lat != null && lng != null && !isNaN(Number(lat)) && !isNaN(Number(lng))
+  const nLat = hasCoords ? Number(lat) : null
+  const nLng = hasCoords ? Number(lng) : null
+  const cleanAddr = typeof address === 'string' ? address.trim() : ''
+
+  if (!cleanAddr) {
+    return hasCoords ? { lat: nLat, lng: nLng, updated: false } : null
+  }
+
+  if (!hasCoords) {
+    const geo = await geocodeAddress(cleanAddr)
+    return geo ? { lat: geo.lat, lng: geo.lng, updated: true } : null
+  }
+
+  const lower = cleanAddr.toLowerCase()
+  const isNearSector4 = calculateDistanceKm(nLat, nLng, 21.1923, 81.3585) <= 1.0
+  const mentionsSector4 =
+    lower.includes('sector 4') ||
+    lower.includes('sector-4') ||
+    lower.includes('sec 4') ||
+    lower.includes('23/b') ||
+    lower.includes('st.no-28')
+
+  const sectorMatch = lower.match(/\bsector[\s-]*(\d+)\b/i)
+  const mentionsDifferentSector = sectorMatch && sectorMatch[1] !== '4'
+  const isCityMismatch =
+    ((lower.includes('raipur') || lower.includes('tikrapara') || lower.includes('pujari nagar')) && nLng < 81.5) ||
+    ((lower.includes('bhilai') || lower.includes('durg')) && nLng > 81.55)
+
+  // Always verify against geocoded coordinates so any changed profile address updates stale lat/lng
+  const geo = await geocodeAddress(cleanAddr)
+  if (geo && geo.lat != null && geo.lng != null) {
+    const diffKm = calculateDistanceKm(nLat, nLng, geo.lat, geo.lng)
+    const suspectSector4 = isNearSector4 && !mentionsSector4
+    const thresholdKm = suspectSector4 || mentionsDifferentSector || isCityMismatch ? 0.5 : 1.5
+    if (diffKm != null && diffKm > thresholdKm) {
+      return { lat: geo.lat, lng: geo.lng, updated: true }
+    }
+  }
+
+  return { lat: nLat, lng: nLng, updated: false }
 }
 
 /**
@@ -219,7 +292,7 @@ export async function reverseGeocodeCoords(lat, lng) {
   const cached = getCached(cacheKey)
   if (cached) return cached
 
-  const apiKey = getApiKey()
+  const apiKey = env.GOOGLE_MAPS_API_KEY
 
   // 1. Try Google Maps Geocoding API if key available
   if (apiKey) {
@@ -228,7 +301,7 @@ export async function reverseGeocodeCoords(lat, lng) {
       const res = await fetch(gUrl)
       if (res.ok) {
         const data = await res.json()
-        if (data.results && data.results.length > 0) {
+        if (data.status === 'OK' && data.results && data.results.length > 0) {
           const result = {
             address: data.results[0].formatted_address,
             lat: nLat,
@@ -245,7 +318,7 @@ export async function reverseGeocodeCoords(lat, lng) {
 
   // 2. OpenStreetMap Nominatim reverse geocoding fallback
   try {
-    const osmUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${nLat}&lon=${nLng}`
+    const osmUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=en&lat=${nLat}&lon=${nLng}`
     const res = await fetch(osmUrl, {
       headers: { 'User-Agent': 'FoodShare-App/1.0 (contact@foodshare.local)' },
     })
@@ -276,7 +349,7 @@ export async function reverseGeocodeCoords(lat, lng) {
 }
 
 /**
- * Autocomplete address queries using Google Places API (New)
+ * Autocomplete address queries using Google Places API (New) with Nominatim fallback
  */
 export async function getPlaceAutocomplete(input) {
   if (!input || typeof input !== 'string' || input.trim().length < 2) {
@@ -289,45 +362,87 @@ export async function getPlaceAutocomplete(input) {
   if (cached) return cached
 
   const apiKey = env.GOOGLE_MAPS_API_KEY
-  if (!apiKey) {
-    return []
-  }
+  if (apiKey) {
+    try {
+      const response = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': apiKey,
+        },
+        body: JSON.stringify({
+          input: trimmed,
+        }),
+      })
 
-  try {
-    const response = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': apiKey,
-      },
-      body: JSON.stringify({
-        input: trimmed,
-      }),
-    })
+      if (response.ok) {
+        const data = await response.json()
+        const suggestions = (data.suggestions || []).map((s) => {
+          const p = s.placePrediction || {}
+          return {
+            placeId: p.placeId || '',
+            description: p.text?.text || '',
+            mainText: p.structuredFormat?.mainText?.text || '',
+            secondaryText: p.structuredFormat?.secondaryText?.text || '',
+          }
+        })
 
-    if (!response.ok) {
-      const errText = await response.text()
-      console.warn('Google Places Autocomplete HTTP error:', response.status, errText)
-      return []
-    }
-
-    const data = await response.json()
-    const suggestions = (data.suggestions || []).map((s) => {
-      const p = s.placePrediction || {}
-      return {
-        placeId: p.placeId || '',
-        description: p.text?.text || '',
-        mainText: p.structuredFormat?.mainText?.text || '',
-        secondaryText: p.structuredFormat?.secondaryText?.text || '',
+        if (suggestions.length > 0) {
+          setCached(cacheKey, suggestions)
+          return suggestions
+        }
+      } else {
+        const errText = await response.text()
+        console.warn('Google Places Autocomplete HTTP error:', response.status, errText)
       }
-    })
-
-    setCached(cacheKey, suggestions)
-    return suggestions
-  } catch (error) {
-    console.error('getPlaceAutocomplete error:', error.message)
-    return []
+    } catch (error) {
+      console.error('getPlaceAutocomplete error:', error.message)
+    }
   }
+
+  // OpenStreetMap Nominatim autocomplete fallback
+  try {
+    const osmUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&addressdetails=1&accept-language=en&q=${encodeURIComponent(
+      trimmed
+    )}`
+    const osmRes = await fetch(osmUrl, {
+      headers: { 'User-Agent': 'FoodShare-App/1.0 (contact@foodshare.local)' },
+    })
+    if (osmRes.ok) {
+      const osmItems = await osmRes.json()
+      if (Array.isArray(osmItems) && osmItems.length > 0) {
+        const suggestions = osmItems.map((item) => {
+          const parts = (item.display_name || '').split(',').map((s) => s.trim())
+          const mainText = item.name || parts[0] || item.display_name
+          const secondaryText = parts.slice(1).join(', ')
+          const placeId = `osm:${item.lat},${item.lon}`
+          const lat = Number(item.lat)
+          const lng = Number(item.lon)
+          setCached(`place:${placeId}`, {
+            placeId,
+            name: mainText,
+            address: item.display_name,
+            lat,
+            lng,
+          })
+          return {
+            placeId,
+            description: item.display_name,
+            mainText,
+            secondaryText,
+            lat,
+            lng,
+          }
+        })
+        setCached(cacheKey, suggestions)
+        return suggestions
+      }
+    }
+  } catch (err) {
+    console.warn('Nominatim autocomplete fallback warning:', err.message)
+  }
+
+  return []
 }
 
 /**
@@ -339,6 +454,24 @@ export async function getPlaceDetails(placeId) {
   const cacheKey = `place:${placeId}`
   const cached = getCached(cacheKey)
   if (cached) return cached
+
+  if (typeof placeId === 'string' && placeId.startsWith('osm:')) {
+    const [rawLat, rawLng] = placeId.slice(4).split(',')
+    const lat = Number(rawLat)
+    const lng = Number(rawLng)
+    if (!isNaN(lat) && !isNaN(lng)) {
+      const rev = await reverseGeocodeCoords(lat, lng)
+      const result = {
+        placeId,
+        name: rev?.address?.split(',')[0] || 'Selected Location',
+        address: rev?.address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        lat,
+        lng,
+      }
+      setCached(cacheKey, result)
+      return result
+    }
+  }
 
   const apiKey = env.GOOGLE_MAPS_API_KEY
   if (!apiKey) return null
@@ -415,10 +548,13 @@ export async function getRoadRoute({
   // re-geocode both addresses to prevent false 2-4 km routes!
   if (!isNaN(oLat) && !isNaN(dLat) && originAddress && destAddress) {
     const straightDist = calculateDistanceKm(oLat, oLng, dLat, dLng)
+    const oLower = originAddress.trim().toLowerCase()
+    const dLower = destAddress.trim().toLowerCase()
     const isDifferentCity =
-      (originAddress.toLowerCase().includes('bhilai') && destAddress.toLowerCase().includes('tikrapara')) ||
-      (originAddress.toLowerCase().includes('bhilai') && destAddress.toLowerCase().includes('raipur'))
-    if (straightDist != null && straightDist < 10 && isDifferentCity) {
+      (oLower.includes('bhilai') && (dLower.includes('tikrapara') || dLower.includes('raipur'))) ||
+      (dLower.includes('bhilai') && (oLower.includes('tikrapara') || oLower.includes('raipur')))
+    const distinctAddresses = oLower !== dLower && oLower.split(',')[0] !== dLower.split(',')[0]
+    if (straightDist != null && ((straightDist < 10 && isDifferentCity) || (straightDist < 0.35 && distinctAddresses))) {
       const geoO = await geocodeAddress(originAddress)
       const geoD = await geocodeAddress(destAddress)
       if (geoO && geoD) {
@@ -445,6 +581,22 @@ export async function getRoadRoute({
     mode = 'TWO_WHEELER'
   }
 
+  // Enforce realistic mode-specific travel speeds so OSRM free-flow speeds don't show 30 min for 35 km
+  const getRealisticDurationSeconds = (distanceMeters, rawSeconds) => {
+    const km = Math.max(0, (Number(distanceMeters) || 0) / 1000)
+    const maxAvgSpeedKmh =
+      mode === 'WALK'
+        ? 4.8
+        : mode === 'BICYCLE'
+        ? 14
+        : mode === 'TWO_WHEELER'
+        ? 36
+        : 35
+    const minSecondsForDistance = Math.round((km / maxAvgSpeedKmh) * 3600)
+    const raw = Number(rawSeconds) || 0
+    return Math.max(60, raw, minSecondsForDistance)
+  }
+
   const cacheKey = `route:${oLat},${oLng}:${dLat},${dLng}:${mode}`
   const cached = getCached(cacheKey)
   if (cached) return cached
@@ -464,7 +616,7 @@ export async function getRoadRoute({
         if (route && route.geometry?.coordinates?.length > 0) {
           const distanceMeters = Math.round(route.distance || 0)
           const distanceKm = Number((distanceMeters / 1000).toFixed(1))
-          const durationSeconds = Math.round(route.duration || (distanceKm / 35) * 3600)
+          const durationSeconds = getRealisticDurationSeconds(distanceMeters, Math.round(route.duration || 0))
           const mins = Math.max(1, Math.round(durationSeconds / 60))
           const durationText = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} mins`
           // OSRM GeoJSON gives [lng, lat], Leaflet needs [lat, lng]
@@ -494,11 +646,14 @@ export async function getRoadRoute({
   const computeFallback = () => {
     const haversineKm = calculateDistanceKm(oLat, oLng, dLat, dLng)
     if (haversineKm == null) return null
+    const distanceMeters = Math.round(haversineKm * 1000)
+    const durationSeconds = getRealisticDurationSeconds(distanceMeters, 0)
+    const mins = Math.max(1, Math.round(durationSeconds / 60))
     return {
-      distanceMeters: Math.round(haversineKm * 1000),
+      distanceMeters,
       distanceKm: Number(haversineKm.toFixed(1)),
-      durationSeconds: Math.round((haversineKm / 30) * 3600), // ~30 km/h baseline
-      durationText: `${Math.round(haversineKm * 2)} mins`,
+      durationSeconds,
+      durationText: mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} mins`,
       coordinates: [
         [oLat, oLng],
         [dLat, dLng],
@@ -541,7 +696,8 @@ export async function getRoadRoute({
         if (route && route.polyline?.encodedPolyline) {
           const distanceMeters = route.distanceMeters || 0
           const distanceKm = Number((distanceMeters / 1000).toFixed(1))
-          const durationSeconds = parseInt(route.duration?.replace('s', '') || '0', 10)
+          const rawSeconds = parseInt(route.duration?.replace('s', '') || '0', 10)
+          const durationSeconds = getRealisticDurationSeconds(distanceMeters, rawSeconds)
           const mins = Math.max(1, Math.round(durationSeconds / 60))
           const durationText = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} mins`
 

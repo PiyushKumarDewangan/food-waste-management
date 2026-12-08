@@ -22,6 +22,7 @@ import { volunteerService } from '../../services/volunteerService'
 import authService from '../../services/authService'
 import { getAvatarUrl } from '../../utils/imageHelper'
 import AddressAutocompleteInput from '../../components/common/AddressAutocompleteInput'
+import { geocodeAddress } from '../../services/mapsService'
 
 export default function VolunteerProfile() {
   const { user, updateUser } = useAuth()
@@ -249,6 +250,15 @@ export default function VolunteerProfile() {
       }
 
       // 2. Save profile information
+      let finalCoords = coords
+      if ((finalCoords.lat == null || finalCoords.lng == null) && operatingNeighborhood.trim()) {
+        const geo = await geocodeAddress(operatingNeighborhood.trim())
+        if (geo?.lat != null && geo?.lng != null) {
+          finalCoords = { lat: geo.lat, lng: geo.lng }
+          setCoords(finalCoords)
+        }
+      }
+
       const isNonMotorized = ['walking', 'bicycle'].includes(transportType)
       const cleanedVehicleNumber = isNonMotorized ? '' : vehicleNumber.trim()
       const cfg = getTransportConfig(transportType)
@@ -259,8 +269,8 @@ export default function VolunteerProfile() {
         phone: phone.trim(),
         emergencyContact: emergencyContact.trim(),
         operatingNeighborhood: operatingNeighborhood.trim(),
-        lat: coords.lat,
-        lng: coords.lng,
+        lat: finalCoords.lat,
+        lng: finalCoords.lng,
         transportType,
         vehicleNumber: cleanedVehicleNumber,
         serviceRadius: `${clampedRadius} km`,
@@ -278,7 +288,7 @@ export default function VolunteerProfile() {
         phone: phone.trim(),
         emergencyContact: emergencyContact.trim(),
         operatingNeighborhood: operatingNeighborhood.trim(),
-        coords,
+        coords: finalCoords,
         transportType,
         vehicleNumber: cleanedVehicleNumber,
         radiusKm: clampedRadius,
@@ -637,11 +647,18 @@ export default function VolunteerProfile() {
               <AddressAutocompleteInput
                 label="Operating Neighborhood / Base Location"
                 value={operatingNeighborhood}
-                onChange={(addr) => setOperatingNeighborhood(addr)}
+                onChange={(addr) => {
+                  setOperatingNeighborhood(addr)
+                  if (addr !== operatingNeighborhood) {
+                    setCoords({ lat: null, lng: null })
+                  }
+                }}
                 onSelectLocation={(loc) => {
                   setOperatingNeighborhood(loc.address)
                   if (loc.lat != null && loc.lng != null) {
                     setCoords({ lat: loc.lat, lng: loc.lng })
+                  } else {
+                    setCoords({ lat: null, lng: null })
                   }
                 }}
                 disabled={!isEditing}

@@ -316,7 +316,10 @@ export default function MyFood() {
                     </div>
 
                     <p className="text-xs font-semibold text-[#2E7D32]">
-                      {formatQuantityUnit(item.quantity, item.unit)}
+                      {formatQuantityUnit(
+                        item.quantity > 0 ? item.quantity : (item.initialQuantity || item.quantity),
+                        item.unit
+                      )}
                     </p>
 
                     <p className="text-xs text-gray-500 flex items-center gap-1.5 truncate">

@@ -137,8 +137,15 @@ export function getOrderItems(entity) {
     return [
       {
         title: entity.donation.title || entity.title || 'Food Donation',
-        requestedQuantity: entity.donation.quantity || entity.quantity || entity.servings || 1,
-        requestedUnit: entity.donation.unit || entity.unit || 'Servings',
+        requestedQuantity:
+          entity.requestedQuantity ||
+          entity.servings ||
+          entity.quantity ||
+          entity.donation.initialQuantity ||
+          entity.donation.quantity ||
+          entity.donation.servings ||
+          1,
+        requestedUnit: entity.requestedUnit || entity.unit || entity.donation.unit || 'Servings',
         category: entity.donation.category || '',
         imageUrl: entity.donation.imageUrl || '',
       },
@@ -148,8 +155,8 @@ export function getOrderItems(entity) {
     return [
       {
         title: entity.title,
-        requestedQuantity: entity.quantity || entity.servings || 1,
-        requestedUnit: entity.unit || 'Servings',
+        requestedQuantity: entity.requestedQuantity || entity.servings || entity.quantity || 1,
+        requestedUnit: entity.requestedUnit || entity.unit || 'Servings',
         category: entity.category || '',
         imageUrl: entity.imageUrl || '',
       },
@@ -176,7 +183,15 @@ export function getTotalUnits(entity) {
   if (items.length === 1) {
     return Number(items[0].requestedQuantity || items[0].quantity || items[0].servings) || 1
   }
-  return Number(entity.quantity || entity.servings || entity.donation?.quantity) || 1
+  return (
+    Number(
+      entity.requestedQuantity ||
+        entity.servings ||
+        entity.quantity ||
+        entity.donation?.initialQuantity ||
+        entity.donation?.quantity
+    ) || 1
+  )
 }
 
 /**
@@ -223,22 +238,38 @@ export function getFoodHeading(entity, style = 'with_servings_suffix') {
 
   if (style === 'volunteer') {
     if (isCombined) {
-      return `Combined Items (${totalUnits} Servings)`
+      return `Combined Items (${totalUnits} Items)`
     }
     const singleTitle =
-      entity.donation?.title || entity.title || items[0]?.title || 'Food Donation'
-    const unit = entity.donation?.unit || entity.unit || items[0]?.requestedUnit || 'Servings'
-    const qty = entity.donation?.quantity || entity.quantity || items[0]?.requestedQuantity || totalUnits
+      items[0]?.title || entity.donation?.title || entity.title || 'Food Donation'
+    const unit =
+      items[0]?.requestedUnit || entity.requestedUnit || entity.unit || entity.donation?.unit || 'Servings'
+    const qty =
+      items[0]?.requestedQuantity ||
+      entity.requestedQuantity ||
+      entity.servings ||
+      entity.quantity ||
+      entity.donation?.initialQuantity ||
+      entity.donation?.quantity ||
+      totalUnits
     return `${formatQuantityUnit(qty, unit)} of ${singleTitle}`
   }
 
   // Default 'with_servings_suffix' (e.g. for Donor Exchanges and Receiver Dashboard/Pickups)
   if (isCombined) {
-    return `Combined Items · ${totalUnits} Servings`
+    return `Combined Items · ${totalUnits} Items`
   }
   const singleTitle =
-    entity.donation?.title || entity.title || entity.donationTitle || items[0]?.title || 'Food Donation'
-  const unit = entity.donation?.unit || entity.unit || items[0]?.requestedUnit || 'Servings'
-  const qty = entity.donation?.quantity || entity.quantity || entity.servings || items[0]?.requestedQuantity || totalUnits
+    items[0]?.title || entity.donation?.title || entity.title || entity.donationTitle || 'Food Donation'
+  const unit =
+    items[0]?.requestedUnit || entity.requestedUnit || entity.unit || entity.donation?.unit || 'Servings'
+  const qty =
+    items[0]?.requestedQuantity ||
+    entity.requestedQuantity ||
+    entity.servings ||
+    entity.quantity ||
+    entity.donation?.initialQuantity ||
+    entity.donation?.quantity ||
+    totalUnits
   return `${singleTitle} · ${formatQuantityUnit(qty, unit)}`
 }

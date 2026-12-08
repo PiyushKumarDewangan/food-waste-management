@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useSearchParams, useOutletContext } from 'react-router-dom'
 import {
   Truck,
@@ -19,6 +19,7 @@ import {
   Navigation,
 } from 'lucide-react'
 import { volunteerService } from '../../services/volunteerService'
+import { getRoadRoute, geocodeAddress } from '../../services/mapsService'
 import LiveTrackingMap from '../../components/common/LiveTrackingMap'
 import PhoneContactModal from '../../components/volunteer/PhoneContactModal'
 import {
@@ -214,16 +215,12 @@ export default function VolunteerDeliveries() {
     }
   }
 
-  // Claim Available Task from Pool (Supports task-specific vehicle selection & live location)
+  // Claim Available Task from Pool (Backend initializes volunteerCoords from Volunteer Profile base location)
   const handleAcceptTask = async (deliveryId, transportType = 'bicycle') => {
     try {
       setClaimLoadingId(deliveryId)
       setErrorMessage('')
       const acceptPayload = { transportType }
-      if (volunteerLiveCoords?.lat != null && volunteerLiveCoords?.lng != null) {
-        acceptPayload.lat = volunteerLiveCoords.lat
-        acceptPayload.lng = volunteerLiveCoords.lng
-      }
       await volunteerService.acceptDelivery(deliveryId, acceptPayload)
       setSuccessMessage(
         `Task claimed with ${transportType.charAt(0).toUpperCase() + transportType.slice(1)}! Please proceed to pickup.`
@@ -267,21 +264,48 @@ export default function VolunteerDeliveries() {
 
   const currentRun = activeDeliveries.length > 0 ? activeDeliveries[0] : null
   const [volunteerLiveCoords, setVolunteerLiveCoords] = useState(null)
+  const baselineGpsRef = useRef(null)
+  const [resolvedRunCoords, setResolvedRunCoords] = useState({ pickup: null, dropoff: null, volunteer: null })
+  const [fullLegSummary, setFullLegSummary] = useState({ distanceKm: null, etaMinutes: null })
 
   useEffect(() => {
-    if (!currentRun?._id) return
+    if (!currentRun?._id) {
+      setVolunteerLiveCoords(null)
+      baselineGpsRef.current = null
+      return
+    }
 
     let watchId = null
+    const hasConfiguredBase =
+      (currentRun.volunteerCoords?.lat != null && currentRun.volunteerCoords?.lng != null) ||
+      (currentRun.volunteerBaseCoords?.lat != null && currentRun.volunteerBaseCoords?.lng != null) ||
+      Boolean(currentRun.volunteerBaseAddress)
+
+    const calcMeters = (lat1, lon1, lat2, lon2) => {
+      const R = 6371000
+      const dLat = ((lat2 - lat1) * Math.PI) / 180
+      const dLon = ((lon2 - lon1) * Math.PI) / 180
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos((lat1 * Math.PI) / 180) *
+          Math.cos((lat2 * Math.PI) / 180) *
+          Math.sin(dLon / 2) *
+          Math.sin(dLon / 2)
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+    }
+
     if (typeof window !== 'undefined' && navigator?.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          const coords = {
-            lat: Number(pos.coords.latitude.toFixed(6)),
-            lng: Number(pos.coords.longitude.toFixed(6)),
-            heading: pos.coords.heading,
+          const lat = Number(pos.coords.latitude.toFixed(6))
+          const lng = Number(pos.coords.longitude.toFixed(6))
+          baselineGpsRef.current = { lat, lng }
+          // Only seed from browser geolocation if no Volunteer Profile base location is configured
+          if (!hasConfiguredBase && (pos.coords.accuracy == null || pos.coords.accuracy <= 150)) {
+            const coords = { lat, lng, heading: pos.coords.heading }
+            setVolunteerLiveCoords(coords)
+            volunteerService.updateLocation(currentRun._id, coords).catch(() => {})
           }
-          setVolunteerLiveCoords(coords)
-          volunteerService.updateLocation(currentRun._id, coords).catch(() => {})
         },
         () => {},
         { enableHighAccuracy: true, timeout: 6000 }
@@ -289,13 +313,26 @@ export default function VolunteerDeliveries() {
 
       watchId = navigator.geolocation.watchPosition(
         (pos) => {
-          const coords = {
-            lat: Number(pos.coords.latitude.toFixed(6)),
-            lng: Number(pos.coords.longitude.toFixed(6)),
-            heading: pos.coords.heading,
+          const lat = Number(pos.coords.latitude.toFixed(6))
+          const lng = Number(pos.coords.longitude.toFixed(6))
+          if (!baselineGpsRef.current) {
+            baselineGpsRef.current = { lat, lng }
+            return
           }
-          setVolunteerLiveCoords(coords)
-          volunteerService.updateLocation(currentRun._id, coords).catch(() => {})
+          const movedMeters = calcMeters(
+            baselineGpsRef.current.lat,
+            baselineGpsRef.current.lng,
+            lat,
+            lng
+          )
+          // Broadcast live GPS updates only on high-accuracy GPS fixes that show real movement (> 50m)
+          const isHighAccuracy = pos.coords.accuracy != null && pos.coords.accuracy <= 100
+          if (isHighAccuracy && (movedMeters > 50 || !hasConfiguredBase)) {
+            baselineGpsRef.current = { lat, lng }
+            const coords = { lat, lng, heading: pos.coords.heading }
+            setVolunteerLiveCoords(coords)
+            volunteerService.updateLocation(currentRun._id, coords).catch(() => {})
+          }
         },
         () => {},
         { enableHighAccuracy: true, maximumAge: 8000, timeout: 10000 }
@@ -308,6 +345,93 @@ export default function VolunteerDeliveries() {
       }
     }
   }, [currentRun?._id])
+
+  // Resolve exact coordinates and Donor -> Receiver road distance/time for Open Route button
+  useEffect(() => {
+    if (!currentRun?._id) {
+      setResolvedRunCoords({ pickup: null, dropoff: null, volunteer: null })
+      setFullLegSummary({ distanceKm: null, etaMinutes: null })
+      return
+    }
+
+    let cancelled = false
+    async function resolveRunRoute() {
+      let p =
+        currentRun.pickupCoords?.lat != null && currentRun.pickupCoords?.lng != null
+          ? { lat: Number(currentRun.pickupCoords.lat), lng: Number(currentRun.pickupCoords.lng) }
+          : currentRun.donation?.lat != null && currentRun.donation?.lng != null
+          ? { lat: Number(currentRun.donation.lat), lng: Number(currentRun.donation.lng) }
+          : null
+
+      let d =
+        currentRun.dropoffCoords?.lat != null && currentRun.dropoffCoords?.lng != null
+          ? { lat: Number(currentRun.dropoffCoords.lat), lng: Number(currentRun.dropoffCoords.lng) }
+          : null
+
+      let v =
+        currentRun.volunteerCoords?.lat != null && currentRun.volunteerCoords?.lng != null
+          ? { lat: Number(currentRun.volunteerCoords.lat), lng: Number(currentRun.volunteerCoords.lng) }
+          : currentRun.volunteerBaseCoords?.lat != null && currentRun.volunteerBaseCoords?.lng != null
+          ? { lat: Number(currentRun.volunteerBaseCoords.lat), lng: Number(currentRun.volunteerBaseCoords.lng) }
+          : null
+
+      const donorAddr =
+        currentRun.pickupAddress || currentRun.donation?.pickupAddress || currentRun.donor?.address || ''
+      const receiverAddr = currentRun.dropoffAddress || currentRun.receiver?.address || ''
+
+      if (!p && donorAddr) {
+        const geoP = await geocodeAddress(donorAddr)
+        if (geoP && !cancelled) p = { lat: geoP.lat, lng: geoP.lng }
+      }
+      if (!d && receiverAddr) {
+        const geoD = await geocodeAddress(receiverAddr)
+        if (geoD && !cancelled) d = { lat: geoD.lat, lng: geoD.lng }
+      }
+      if (!v && currentRun.volunteerBaseAddress) {
+        const geoV = await geocodeAddress(currentRun.volunteerBaseAddress)
+        if (geoV && !cancelled) v = { lat: geoV.lat, lng: geoV.lng }
+      }
+
+      if (!cancelled) {
+        setResolvedRunCoords({ pickup: p, dropoff: d, volunteer: v })
+      }
+
+      if (p?.lat != null && d?.lat != null) {
+        const route = await getRoadRoute({
+          originLat: p.lat,
+          originLng: p.lng,
+          destLat: d.lat,
+          destLng: d.lng,
+          originAddress: donorAddr,
+          destAddress: receiverAddr,
+          travelMode: currentRun.volunteerInfo?.transportType || 'bicycle',
+        })
+        if (!cancelled && route) {
+          setFullLegSummary({
+            distanceKm: route.distanceKm,
+            etaMinutes: Math.max(1, Math.round((route.durationSeconds || 0) / 60)),
+          })
+        }
+      }
+    }
+
+    resolveRunRoute()
+    return () => {
+      cancelled = true
+    }
+  }, [
+    currentRun?._id,
+    currentRun?.pickupCoords?.lat,
+    currentRun?.pickupCoords?.lng,
+    currentRun?.dropoffCoords?.lat,
+    currentRun?.dropoffCoords?.lng,
+    currentRun?.volunteerCoords?.lat,
+    currentRun?.volunteerCoords?.lng,
+    currentRun?.volunteerBaseCoords?.lat,
+    currentRun?.volunteerBaseCoords?.lng,
+    currentRun?.volunteerBaseAddress,
+    currentRun?.volunteerInfo?.transportType,
+  ])
 
   const isPickedUp =
     currentRun &&
@@ -522,12 +646,12 @@ export default function VolunteerDeliveries() {
                   </div>
                 </div>
 
-                {/* Upper Route Navigation Action: Opens live Google Maps navigation for current leg */}
+                {/* Upper Route Navigation Action: Open Route (Donor -> Receiver) */}
                 {(() => {
-                  const pLat = currentRun.pickupCoords?.lat ?? currentRun.donation?.lat
-                  const pLng = currentRun.pickupCoords?.lng ?? currentRun.donation?.lng
-                  const dLat = currentRun.dropoffCoords?.lat
-                  const dLng = currentRun.dropoffCoords?.lng
+                  const pLat = resolvedRunCoords.pickup?.lat ?? currentRun.pickupCoords?.lat ?? currentRun.donation?.lat
+                  const pLng = resolvedRunCoords.pickup?.lng ?? currentRun.pickupCoords?.lng ?? currentRun.donation?.lng
+                  const dLat = resolvedRunCoords.dropoff?.lat ?? currentRun.dropoffCoords?.lat
+                  const dLng = resolvedRunCoords.dropoff?.lng ?? currentRun.dropoffCoords?.lng
 
                   const donorAddress =
                     currentRun.pickupAddress ||
@@ -545,41 +669,28 @@ export default function VolunteerDeliveries() {
                       ? 'walking'
                       : activeTransport === 'bicycle'
                       ? 'bicycling'
-                      : activeTransport === 'motorcycle'
-                      ? 'two_wheeler'
                       : 'driving'
 
-                  // Live origin if volunteer GPS is tracked
-                  const originQuery =
-                    volunteerLiveCoords?.lat != null && volunteerLiveCoords?.lng != null
-                      ? `&origin=${volunteerLiveCoords.lat},${volunteerLiveCoords.lng}`
+                  const donorCoordStr =
+                    pLat != null && pLng != null
+                      ? `${pLat},${pLng}`
+                      : encodeURIComponent(donorAddress || 'Sector 4 Bhilai')
+                  const receiverCoordStr =
+                    dLat != null && dLng != null
+                      ? `${dLat},${dLng}`
+                      : encodeURIComponent(receiverAddress || 'Tikrapara Raipur')
+
+                  // Overall Donor -> Receiver route (Open Route)
+                  const fullRouteUrl = `https://www.google.com/maps/dir/?api=1&origin=${donorCoordStr}&destination=${receiverCoordStr}&travelmode=${travelMode}`
+                  const routeLabelStats =
+                    fullLegSummary.distanceKm != null && fullLegSummary.etaMinutes != null
+                      ? `(${fullLegSummary.distanceKm} km · ${fullLegSummary.etaMinutes} min)`
+                      : currentRun.distance
+                      ? `(${currentRun.distance})`
                       : ''
-
-                  // Target for active leg: Stage 1 = Pickup; Stage 2 = Dropoff
-                  const targetCoord = !isPickedUp
-                    ? (pLat != null && pLng != null ? `${pLat},${pLng}` : encodeURIComponent(donorAddress || 'Sector 4 Bhilai'))
-                    : (dLat != null && dLng != null ? `${dLat},${dLng}` : encodeURIComponent(receiverAddress || 'Tikrapara Raipur'))
-
-                  const activeNavUrl = `https://www.google.com/maps/dir/?api=1${originQuery}&destination=${targetCoord}&travelmode=${travelMode}`
-
-                  // Overall full exchange leg (Donor -> Receiver)
-                  const fullLegOrigin = (pLat != null && pLng != null) ? `${pLat},${pLng}` : encodeURIComponent(donorAddress || 'Sector 4 Bhilai')
-                  const fullLegDest = (dLat != null && dLng != null) ? `${dLat},${dLng}` : encodeURIComponent(receiverAddress || 'Tikrapara Raipur')
-                  const fullRouteUrl = `https://www.google.com/maps/dir/?api=1&origin=${fullLegOrigin}&destination=${fullLegDest}&travelmode=${travelMode}`
 
                   return (
                     <div className="flex items-center gap-2 flex-wrap">
-                      <a
-                        href={activeNavUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer bg-[#1a73e8] hover:bg-[#1557b0] text-white shadow-blue-700/20"
-                        title={!isPickedUp ? 'Start Google Maps Navigation to Donor Pickup' : 'Start Google Maps Navigation to Receiver Drop-off'}
-                      >
-                        <Navigation className="w-3.5 h-3.5 text-white" />
-                        <span>{!isPickedUp ? 'Navigate to Pickup ➔' : 'Navigate to Drop-off ➔'}</span>
-                      </a>
-
                       <a
                         href={fullRouteUrl}
                         target="_blank"
@@ -588,7 +699,7 @@ export default function VolunteerDeliveries() {
                         title="Open complete Donor ➔ Receiver route in Google Maps"
                       >
                         <ExternalLink className="w-3.5 h-3.5 text-gray-400" />
-                        <span>Full Leg</span>
+                        <span>Open Route {routeLabelStats}</span>
                       </a>
                     </div>
                   )
@@ -611,7 +722,9 @@ export default function VolunteerDeliveries() {
                 <LiveTrackingMap
                   pickupCoords={currentRun.pickupCoords || (currentRun.donation?.lat ? { lat: currentRun.donation.lat, lng: currentRun.donation.lng } : null)}
                   dropoffCoords={currentRun.dropoffCoords}
-                  volunteerCoords={volunteerLiveCoords || currentRun.volunteerCoords}
+                  volunteerCoords={volunteerLiveCoords || currentRun.volunteerCoords || currentRun.volunteerBaseCoords}
+                  volunteerBaseCoords={currentRun.volunteerBaseCoords}
+                  volunteerBaseAddress={currentRun.volunteerBaseAddress || ''}
                   pickupAddress={currentRun.pickupAddress || currentRun.donation?.pickupAddress || currentRun.donor?.address || 'Donor Pickup'}
                   dropoffAddress={currentRun.dropoffAddress || currentRun.receiver?.address || 'Receiver Drop-off'}
                   volunteerName={currentRun.volunteerInfo?.name || 'Volunteer Courier'}
@@ -722,7 +835,20 @@ export default function VolunteerDeliveries() {
                   <span className="font-bold text-gray-900">Package Details:</span>{' '}
                   {isCombinedBasket(currentRun)
                     ? `${getCombinedFoodTitle(currentRun)} (~${getPackageWeightKg(getTotalUnits(currentRun), 'Servings')} kg package). Handle with care. Keep containers upright during transit.`
-                    : `${formatQuantityUnit(currentRun.donation?.quantity || 1, currentRun.donation?.unit || 'Servings')} of ${currentRun.donation?.title || 'Food Donation'} (~${getPackageWeightKg(currentRun.donation?.quantity, currentRun.donation?.unit)} kg package). Handle with care. Keep containers upright during transit.`}
+                    : (() => {
+                        const firstItem = getOrderItems(currentRun)[0]
+                        const pkgQty =
+                          firstItem?.requestedQuantity ||
+                          currentRun.servings ||
+                          currentRun.donation?.initialQuantity ||
+                          currentRun.donation?.quantity ||
+                          1
+                        const pkgUnit =
+                          firstItem?.requestedUnit || currentRun.unit || currentRun.donation?.unit || 'Servings'
+                        const pkgTitle =
+                          firstItem?.title || currentRun.donation?.title || 'Food Donation'
+                        return `${formatQuantityUnit(pkgQty, pkgUnit)} of ${pkgTitle} (~${getPackageWeightKg(pkgQty, pkgUnit)} kg package). Handle with care. Keep containers upright during transit.`
+                      })()}
                 </div>
               </div>
 
@@ -903,8 +1029,6 @@ export default function VolunteerDeliveries() {
             availableList.map((item) => {
               const donorName = item.donation?.donorOrganization || item.donor?.fullName || 'Food Donor'
               const receiverName = item.receiver?.fullName || 'Community Food Bank'
-              const servings = item.donation?.quantity || 25
-              const title = item.donation?.title || 'Cooked Meals'
 
               return (
                 <div
@@ -912,16 +1036,21 @@ export default function VolunteerDeliveries() {
                   className="bg-white rounded-3xl border border-gray-100 p-6 shadow-xs hover:border-gray-200 transition-all flex flex-col md:flex-row md:items-center justify-between gap-6"
                 >
                   <div className="space-y-2 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-[10px] font-mono text-gray-400">
                         #{item.orderNo || item._id.slice(-6).toUpperCase()}
                       </span>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
                         Needs Courier
                       </span>
+                      {item.pickupDistance && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200">
+                          Pickup: {item.pickupDistance}
+                        </span>
+                      )}
                       {item.distance && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-                          ~{item.distance}
+                          Delivery: {item.distance}
                         </span>
                       )}
                     </div>

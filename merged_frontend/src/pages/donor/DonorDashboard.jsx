@@ -185,7 +185,11 @@ export default function DonorDashboard() {
                     <div className="min-w-0">
                       <h3 className="text-sm font-bold text-gray-900 truncate">{item.title}</h3>
                       <p className="text-xs text-gray-500 mt-0.5">
-                        {formatQuantityUnit(item.quantity, item.unit)} •{' '}
+                        {formatQuantityUnit(
+                          item.quantity > 0 ? item.quantity : (item.initialQuantity || item.quantity),
+                          item.unit
+                        )}{' '}
+                        •{' '}
                         {item.createdAt ? formatDateIST(item.createdAt) : 'Recently'}
                       </p>
                       <div className="flex flex-wrap items-center gap-2 mt-1">

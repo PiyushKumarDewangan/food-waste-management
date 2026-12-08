@@ -17,6 +17,7 @@ import {
 import donorService from '../../services/donorService'
 import { FOOD_UNITS } from '../../utils/unitHelper'
 import AddressAutocompleteInput from '../../components/common/AddressAutocompleteInput'
+import { geocodeAddress } from '../../services/mapsService'
 
 const CATEGORIES = [
   'Cooked Meal',
@@ -74,33 +75,25 @@ export default function AddFood() {
     }
   }, [items])
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && navigator?.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setCoords({
-            lat: Number(pos.coords.latitude.toFixed(6)),
-            lng: Number(pos.coords.longitude.toFixed(6)),
-          })
-        },
-        () => {},
-        { timeout: 8000 }
-      )
-    }
-  }, [])
-
-  // Load saved profile pickup address & coordinates
+  // Load saved profile pickup address & coordinates and default empty fields to saved Donor Profile
   useEffect(() => {
     let isMounted = true
     const loadProfile = async () => {
       try {
         const res = await donorService.getProfile()
         if (isMounted && res.data?.profile) {
-          if (res.data.profile.pickupAddress) {
-            setSavedAddress(res.data.profile.pickupAddress)
+          const profAddr = res.data.profile.pickupAddress || ''
+          const profCoords =
+            res.data.profile.lat != null && res.data.profile.lng != null
+              ? { lat: Number(res.data.profile.lat), lng: Number(res.data.profile.lng) }
+              : null
+          if (profAddr) {
+            setSavedAddress(profAddr)
+            setPickupAddress((prev) => (prev && prev.trim() ? prev : profAddr))
           }
-          if (res.data.profile.lat != null && res.data.profile.lng != null) {
-            setSavedCoords({ lat: res.data.profile.lat, lng: res.data.profile.lng })
+          if (profCoords) {
+            setSavedCoords(profCoords)
+            setCoords((prev) => (prev ? prev : profCoords))
           }
         }
       } catch (err) {
@@ -231,19 +224,12 @@ export default function AddFood() {
     setLoading(true)
     try {
       let finalCoords = coords
-      if (!finalCoords && typeof window !== 'undefined' && navigator?.geolocation) {
+      if (!finalCoords && pickupAddress.trim()) {
         try {
-          finalCoords = await new Promise((resolve) => {
-            navigator.geolocation.getCurrentPosition(
-              (pos) =>
-                resolve({
-                  lat: Number(pos.coords.latitude.toFixed(6)),
-                  lng: Number(pos.coords.longitude.toFixed(6)),
-                }),
-              () => resolve(null),
-              { timeout: 3000 }
-            )
-          })
+          const geo = await geocodeAddress(pickupAddress.trim())
+          if (geo && geo.lat != null && geo.lng != null) {
+            finalCoords = { lat: Number(geo.lat), lng: Number(geo.lng) }
+          }
         } catch {
           finalCoords = null
         }
@@ -409,7 +395,14 @@ export default function AddFood() {
             </div>
             <AddressAutocompleteInput
               value={pickupAddress}
-              onChange={(addr) => setPickupAddress(addr)}
+              onChange={(addr) => {
+                setPickupAddress(addr)
+                if (savedAddress && addr.trim() === savedAddress.trim() && savedCoords) {
+                  setCoords(savedCoords)
+                } else {
+                  setCoords(null)
+                }
+              }}
               onSelectLocation={(loc) => {
                 setPickupAddress(loc.address)
                 if (loc.lat != null && loc.lng != null) {
