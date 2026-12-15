@@ -95,13 +95,13 @@ const Features = () => {
                 {feature.description}
               </p>
 
-              <Link
+              {/* <Link
                 to="/register/account"
                 className={`inline-flex items-center gap-2 text-sm font-semibold ${feature.accent} hover:gap-3 transition-all duration-200`}
               >
                 Get started
                 <span aria-hidden="true">→</span>
-              </Link>
+              </Link> */}
             </div>
           ))}
         </div>

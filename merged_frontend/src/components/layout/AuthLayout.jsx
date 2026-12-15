@@ -23,7 +23,7 @@ export default function AuthLayout({ mode = 'login', leftHeading, leftSubheading
 
       <div className="relative flex-1 flex flex-col items-center justify-center px-6 py-14">
         {/* Top Header Bar with Hamburger Button for Global Side Menu */}
-        <div className="absolute top-4 left-4 sm:top-6 sm:left-6 z-20 flex items-center gap-3">
+        {/* <div className="absolute top-4 left-4 sm:top-6 sm:left-6 z-20 flex items-center gap-3">
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
@@ -33,7 +33,7 @@ export default function AuthLayout({ mode = 'login', leftHeading, leftSubheading
           >
             <Menu className="w-5 h-5 text-gray-700" />
           </button>
-        </div>
+        </div> */}
 
         <div className="w-full max-w-md">{children}</div>
 

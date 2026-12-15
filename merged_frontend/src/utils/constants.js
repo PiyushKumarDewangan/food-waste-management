@@ -33,12 +33,12 @@ export const REGISTRATION_STEPS = [
 ]
 
 export const COUNTRY_CODES = [
+  { value: '+91', label: '+91 (IN)' },
   { value: '+254', label: '+254 (KE)' },
   { value: '+256', label: '+256 (UG)' },
   { value: '+255', label: '+255 (TZ)' },
   { value: '+234', label: '+234 (NG)' },
   { value: '+27', label: '+27 (ZA)' },
-  { value: '+91', label: '+91 (IN)' },
   { value: '+1', label: '+1 (US)' },
   { value: '+44', label: '+44 (UK)' },
 ]
