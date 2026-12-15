@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import HelpSupportModal from '../../components/common/HelpSupportModal'
+import InstallAppButton from '../../components/common/InstallAppButton'
 import { adminService } from '../../services/adminService'
 
 export default function AdminLayout() {
@@ -323,7 +324,8 @@ export default function AdminLayout() {
         </div>
 
         {/* Sidebar Footer */}
-        <div className="p-4 border-t border-gray-100 space-y-1">
+        <div className="p-4 border-t border-gray-100 space-y-1.5">
+          <InstallAppButton variant="sidebar" onAction={() => setSidebarOpen(false)} />
           <button
             onClick={() => {
               setSidebarOpen(false)
@@ -395,7 +397,7 @@ export default function AdminLayout() {
 
               {/* Notification Popover Dropdown */}
               {notificationDropdownOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-xl border border-gray-200 py-3 z-50 animate-in fade-in zoom-in-95 duration-100">
+                <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] sm:w-96 bg-white rounded-2xl shadow-xl border border-gray-200 py-3 z-50 animate-in fade-in zoom-in-95 duration-100">
                   <div className="flex items-center justify-between px-4 pb-2 border-b border-gray-100">
                     <div className="flex items-center space-x-2">
                       <span className="font-bold text-sm text-[#1F2937]">Notifications</span>

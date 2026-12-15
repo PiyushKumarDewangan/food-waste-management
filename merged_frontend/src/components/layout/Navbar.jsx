@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Menu, X, Leaf } from "lucide-react";
 import { Link } from "react-router-dom";
+import InstallAppButton from "../common/InstallAppButton";
 
 // Nav links stored in an array so new items can be added easily later
 const NAV_LINKS = [
@@ -45,7 +46,8 @@ const Navbar = () => {
           </ul>
 
           {/* Desktop right side buttons */}
-          <div className="hidden md:flex items-center gap-4">
+          <div className="hidden md:flex items-center gap-3">
+            <InstallAppButton variant="navbar" />
             <Link
               to="/login"
               className="text-gray-800 font-semibold hover:text-primary transition-colors"
@@ -89,6 +91,7 @@ const Navbar = () => {
           </ul>
 
           <div className="flex flex-col gap-3 mt-4">
+            <InstallAppButton variant="mobile-menu" onAction={closeMenu} />
             <Link
               to="/login"
               onClick={closeMenu}

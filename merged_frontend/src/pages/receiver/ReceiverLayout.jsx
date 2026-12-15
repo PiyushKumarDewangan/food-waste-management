@@ -15,6 +15,7 @@ import { useAuth } from '../../context/AuthContext'
 import receiverService from '../../services/receiverService'
 import { navigationConfig } from '../../config/navigationConfig'
 import HelpSupportModal from '../../components/common/HelpSupportModal'
+import InstallAppButton from '../../components/common/InstallAppButton'
 import { getAvatarUrl } from '../../utils/imageHelper'
 
 export default function ReceiverLayout() {
@@ -365,7 +366,8 @@ export default function ReceiverLayout() {
         </div>
 
         {/* Drawer Footer */}
-        <div className="p-4 border-t border-gray-100 space-y-1">
+        <div className="p-4 border-t border-gray-100 space-y-1.5">
+          <InstallAppButton variant="sidebar" onAction={() => setSidebarOpen(false)} />
           <button
             onClick={() => {
               setSidebarOpen(false)
@@ -433,7 +435,7 @@ export default function ReceiverLayout() {
 
               {/* Notification Popover Dropdown */}
               {showNotifications && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-xl border border-gray-100 p-4 z-50 animate-in fade-in duration-150">
+                <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] sm:w-96 bg-white rounded-2xl shadow-xl border border-gray-100 p-4 z-50 animate-in fade-in duration-150">
                   <div className="flex items-center justify-between pb-3 border-b border-gray-100">
                     <div className="flex items-center gap-2">
                       <p className="font-bold text-sm text-gray-900">Notifications</p>
