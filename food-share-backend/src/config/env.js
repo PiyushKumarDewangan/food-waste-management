@@ -19,7 +19,7 @@ function required(key) {
 //1. here it is named export
 // for this import { env } from './config/env.js'
 export const env = {
-  NODE_ENV: process.env.NODE_ENV || 'development',
+  NODE_ENV: (process.env.NODE_ENV || 'development').trim().toLowerCase(),
   PORT: Number(process.env.PORT) || 5000,
 //2. Number is a func. to convert string to no.
 
@@ -30,9 +30,9 @@ export const env = {
   JWT_ACCESS_EXPIRY: process.env.JWT_ACCESS_EXPIRY || '15m',
   JWT_REFRESH_EXPIRY: process.env.JWT_REFRESH_EXPIRY || '7d',
 
-  CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:5173',
-  FRONTEND_URL: process.env.FRONTEND_URL || process.env.CORS_ORIGIN || 'http://localhost:5173',
-  REFRESH_COOKIE_NAME: process.env.REFRESH_COOKIE_NAME || 'fb_refresh_token',
+  CORS_ORIGIN: (process.env.CORS_ORIGIN || 'http://localhost:5173').trim(),
+  FRONTEND_URL: (process.env.FRONTEND_URL || process.env.CORS_ORIGIN || 'http://localhost:5173').trim(),
+  REFRESH_COOKIE_NAME: (process.env.REFRESH_COOKIE_NAME || 'fb_refresh_token').trim(),
 
   MAX_UPLOAD_SIZE_MB: Number(process.env.MAX_UPLOAD_SIZE_MB) || 5,
 

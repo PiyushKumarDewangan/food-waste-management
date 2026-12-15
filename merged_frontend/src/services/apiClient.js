@@ -7,7 +7,9 @@
 // - The access token is injected from memory (via setAccessTokenGetter),
 //   never from localStorage — this keeps it out of reach of XSS attacks.
 
-const BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api'
+const BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api')
+  .trim()
+  .replace(/\/+$/, '')
 
 // The access token lives in React state (AuthContext), not here. AuthContext
 // registers a getter on load so apiClient can read the *current* token

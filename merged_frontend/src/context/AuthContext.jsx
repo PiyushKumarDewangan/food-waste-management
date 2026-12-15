@@ -20,6 +20,7 @@ export function AuthProvider({ children }) {
   // apiClient is a plain module (no React), so it reads the current token
   // through a ref rather than a prop/closure that could go stale.
   const accessTokenRef = useRef(null)
+  const refreshPromiseRef = useRef(null)
 
   const setSession = useCallback((nextUser, nextAccessToken) => {
     accessTokenRef.current = nextAccessToken
@@ -33,39 +34,50 @@ export function AuthProvider({ children }) {
     setUser(null)
   }, [])
 
+  // Share one in-flight refresh call across concurrent 401s (or StrictMode double-mounts)
+  // so refresh token rotation never triggers false reuse detection.
+  const performRefresh = useCallback(async () => {
+    if (!refreshPromiseRef.current) {
+      refreshPromiseRef.current = authService
+        .refresh()
+        .then((result) => {
+          setSession(result.data.user, result.data.accessToken)
+          return result
+        })
+        .catch((err) => {
+          clearSession()
+          throw err
+        })
+        .finally(() => {
+          refreshPromiseRef.current = null
+        })
+    }
+    return refreshPromiseRef.current
+  }, [setSession, clearSession])
+
   useEffect(() => {
     setAccessTokenGetter(() => accessTokenRef.current)
   }, [])
 
   // Registers a handler apiClient calls whenever a request comes back 401.
-  // It tries exactly one silent refresh + retry; if that also fails, the
-  // session is cleared and the caller's original error propagates normally
-  // (individual pages already show a "please log in" state on error).
+  // It tries a deduplicated silent refresh + retry once; if that fails, the
+  // session is cleared and the error propagates normally.
   useEffect(() => {
     setUnauthorizedHandler(async (retryOriginalRequest) => {
-      try {
-        const result = await authService.refresh()
-        setSession(result.data.user, result.data.accessToken)
-        return retryOriginalRequest()
-      } catch (err) {
-        clearSession()
-        throw err
-      }
+      await performRefresh()
+      return retryOriginalRequest()
     })
-  }, [setSession, clearSession])
+  }, [performRefresh])
 
   // On first load, silently attempt to restore a session from the httpOnly
-  // refresh cookie (if the user previously checked "remember me" / has a
-  // still-valid cookie from an earlier visit).
+  // refresh cookie (if the user has a still-valid cookie from an earlier visit).
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       try {
-        const result = await authService.refresh()
-        if (!cancelled) setSession(result.data.user, result.data.accessToken)
+        await performRefresh()
       } catch (err) {
         // No valid session — this is the normal "not logged in" case, not an error to surface.
-        if (!cancelled) clearSession()
       } finally {
         if (!cancelled) setIsLoading(false)
       }
@@ -73,7 +85,7 @@ export function AuthProvider({ children }) {
     return () => {
       cancelled = true
     }
-  }, [setSession, clearSession])
+  }, [performRefresh])
 
   const login = useCallback(
     async (identifier, password, rememberMe = false) => {

@@ -15,14 +15,34 @@ import { env } from '../config/env.js'
 import { logger } from '../utils/logger.js'
 import crypto from 'crypto' // generate secure random reset tokens for password reset links
 
-const REFRESH_COOKIE_OPTIONS = {
-  httpOnly: true, // Means: JavaScript in browser CANNOT read this cookie
-  secure: env.NODE_ENV === 'production', //When secure:true Cookie only travels through HTTPS Never through normal HTTP.
-  sameSite: env.NODE_ENV === 'production' ? 'none' : 'lax', //Can another website send this cookie?
-  path: '/api/auth', //Cookie only works for routes inside: /api/auth/*
-  maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days — keep in sync with JWT_REFRESH_EXPIRY, After that the browser automatically removes the cookie
+const REFRESH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000 // 7 days — keep in sync with JWT_REFRESH_EXPIRY
+
+function isSecureCrossSiteRequest(req) {
+  const forwardedProto = (req?.headers?.['x-forwarded-proto'] || '').toString().split(',')[0].trim().toLowerCase()
+  return env.NODE_ENV === 'production' || Boolean(req?.secure) || forwardedProto === 'https'
 }
-//This object stores all settings used when creating the refresh-token cookie
+
+function getRefreshCookieOptions(req) {
+  const useSecureCrossSite = isSecureCrossSiteRequest(req)
+  return {
+    httpOnly: true, // Means: JavaScript in browser CANNOT read this cookie
+    secure: useSecureCrossSite, // When secure:true Cookie only travels through HTTPS Never through normal HTTP.
+    sameSite: useSecureCrossSite ? 'none' : 'lax', // Allow cross-site Vercel -> Render cookie transmission over HTTPS
+    path: '/api/auth', // Cookie only works for routes inside: /api/auth/*
+    maxAge: REFRESH_COOKIE_MAX_AGE,
+  }
+}
+
+function getClearCookieOptions(req) {
+  const useSecureCrossSite = isSecureCrossSiteRequest(req)
+  return {
+    httpOnly: true,
+    secure: useSecureCrossSite,
+    sameSite: useSecureCrossSite ? 'none' : 'lax',
+    path: '/api/auth',
+  }
+}
+//These helpers store all settings used when creating and clearing the refresh-token cookie
 //A web cookie is a small text file that a website's server sends to your web browser and stores on your computer or device when you visit a site
 //Because standard web browsing protocol (HTTP) doesn't naturally remember past activity, cookies act as a website's memory to help it recognize your device and actions as you move from page to page or return later
 
@@ -43,7 +63,7 @@ async function issueTokens(res, user, req) {
     createdByIp: req.ip,
   })//Creates cookie in browser
 
-  res.cookie(env.REFRESH_COOKIE_NAME, rawRefreshToken, REFRESH_COOKIE_OPTIONS)
+  res.cookie(env.REFRESH_COOKIE_NAME, rawRefreshToken, getRefreshCookieOptions(req))
   return accessToken
 }
 // Purpose: Generate tokens, Save refresh token, Set cookie, Return access token
@@ -243,7 +263,7 @@ export const refresh = asyncHandler(async (req, res) => {
     }
     //This immediately logs out every device.
     
-    res.clearCookie(env.REFRESH_COOKIE_NAME, { path: '/api/auth' })
+    res.clearCookie(env.REFRESH_COOKIE_NAME, getClearCookieOptions(req))
     throw new ApiError(401, 'Session invalid. Please log in again.')
   }
 
@@ -268,7 +288,7 @@ export const refresh = asyncHandler(async (req, res) => {
   storedToken.replacedByTokenHash = newTokenDoc.tokenHash
   await storedToken.save()
 
-  res.cookie(env.REFRESH_COOKIE_NAME, newRawRefreshToken, REFRESH_COOKIE_OPTIONS)
+  res.cookie(env.REFRESH_COOKIE_NAME, newRawRefreshToken, getRefreshCookieOptions(req))
 
   return res
     .status(200)
@@ -286,7 +306,7 @@ export const logout = asyncHandler(async (req, res) => {
     await RefreshToken.updateOne({ tokenHash }, { revoked: true, revokedAt: new Date() })
   }
 
-  res.clearCookie(env.REFRESH_COOKIE_NAME, { path: '/api/auth' })
+  res.clearCookie(env.REFRESH_COOKIE_NAME, getClearCookieOptions(req))
   return res.status(200).json(new ApiResponse(200, null, 'Logged out successfully.'))
 })
 
