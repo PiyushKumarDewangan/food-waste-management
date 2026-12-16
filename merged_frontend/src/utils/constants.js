@@ -5,6 +5,18 @@ export const ROLES = {
   DONOR: 'donor',
   RECEIVER: 'receiver',
   VOLUNTEER: 'volunteer',
+  ADMIN: 'admin',
+}
+
+export const ROLE_DASHBOARD_ROUTES = {
+  donor: '/donor/dashboard',
+  receiver: '/receiver/dashboard',
+  volunteer: '/volunteer/dashboard',
+  admin: '/admin/dashboard',
+}
+
+export function getDashboardRouteByRole(role) {
+  return ROLE_DASHBOARD_ROUTES[role] || '/dashboard'
 }
 
 export const ROLE_OPTIONS = [

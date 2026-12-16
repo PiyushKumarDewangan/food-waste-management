@@ -217,10 +217,10 @@ export default function VolunteerLayout() {
   const handleLogout = async () => {
     try {
       await logout()
-      navigate('/login')
+      navigate('/', { replace: true })
     } catch (err) {
       console.error('Logout error:', err)
-      navigate('/login')
+      navigate('/', { replace: true })
     }
   }
 

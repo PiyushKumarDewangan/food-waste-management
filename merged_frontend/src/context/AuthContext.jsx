@@ -40,9 +40,22 @@ export function AuthProvider({ children }) {
     if (!refreshPromiseRef.current) {
       refreshPromiseRef.current = authService
         .refresh()
-        .then((result) => {
-          setSession(result.data.user, result.data.accessToken)
-          return result
+        .then(async (result) => {
+          const nextAccessToken = result?.data?.accessToken || null
+          let nextUser = result?.data?.user || null
+
+          if (nextAccessToken && !nextUser) {
+            accessTokenRef.current = nextAccessToken
+            const meResult = await authService.getMe()
+            nextUser = meResult?.data?.user || null
+          }
+
+          if (!nextAccessToken || !nextUser) {
+            throw new Error('Unable to restore authenticated user session.')
+          }
+
+          setSession(nextUser, nextAccessToken)
+          return { ...result, data: { ...result?.data, user: nextUser, accessToken: nextAccessToken } }
         })
         .catch((err) => {
           clearSession()
@@ -76,7 +89,7 @@ export function AuthProvider({ children }) {
     ;(async () => {
       try {
         await performRefresh()
-      } catch (err) {
+      } catch {
         // No valid session — this is the normal "not logged in" case, not an error to surface.
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -99,6 +112,8 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     try {
       await authService.logout()
+    } catch {
+      // Clear local session state even if network request fails
     } finally {
       clearSession()
     }
@@ -128,6 +143,7 @@ export function AuthProvider({ children }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const ctx = useContext(AuthContext)
   if (!ctx) throw new Error('useAuth must be used within an AuthProvider')

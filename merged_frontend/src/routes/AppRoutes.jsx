@@ -7,6 +7,7 @@ import ForgotPassword from '../pages/auth/ForgotPassword'
 import ResetPassword from '../pages/auth/ResetPassword'
 import Dashboard from '../pages/dashboard/Dashboard'
 import ProtectedRoute from '../components/layout/ProtectedRoute'
+import PublicOnlyRoute from '../components/layout/PublicOnlyRoute'
 
 // Admin Portal Pages
 import AdminLayout from '../pages/admin/AdminLayout'
@@ -48,11 +49,25 @@ import VolunteerProfile from '../pages/volunteer/VolunteerProfile'
 function AppRoutes() {
   return (
     <Routes>
-      {/* Landing Page */}
-      <Route path="/" element={<LandingPage />} />
+      {/* Landing Page (auto-redirects authenticated users to their role dashboard) */}
+      <Route
+        path="/"
+        element={
+          <PublicOnlyRoute>
+            <LandingPage />
+          </PublicOnlyRoute>
+        }
+      />
 
       {/* Authentication */}
-      <Route path="/login" element={<Login />} />
+      <Route
+        path="/login"
+        element={
+          <PublicOnlyRoute>
+            <Login />
+          </PublicOnlyRoute>
+        }
+      />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
 

@@ -1,11 +1,11 @@
 import { Navigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext.jsx'
-import LoadingSpinner from '../ui/LoadingSpinner.jsx'
+import AuthLoadingScreen from './AuthLoadingScreen.jsx'
 
 /**
  * Wraps a route element that requires an authenticated user.
  * While AuthContext is still attempting its one-time silent session
- * restore (isLoading), we show a spinner instead of bouncing to /login —
+ * restore (isLoading), we show a loading screen instead of bouncing to /login —
  * otherwise a real refresh-cookie session would flash a redirect on every
  * page load before the token check finishes.
  */
@@ -13,11 +13,7 @@ export default function ProtectedRoute({ children, allowedRoles }) {
   const { isAuthenticated, isLoading, user } = useAuth()
 
   if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <LoadingSpinner />
-      </div>
-    )
+    return <AuthLoadingScreen />
   }
 
   if (!isAuthenticated) {

@@ -8,6 +8,7 @@ import Button from '../ui/Button.jsx'
 import { validateIdentifier } from '../../utils/validation'
 import authService from '../../services/authService'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { getDashboardRouteByRole } from '../../utils/constants'
 
 const initialForm = { identifier: '', password: '', rememberMe: false }
 
@@ -42,15 +43,7 @@ export default function LoginForm() {
     setLoading(true)
     try {
       const loggedInUser = await login(form.identifier, form.password, form.rememberMe)
-      if (loggedInUser?.role === 'admin') {
-        navigate('/admin')
-      } else if (loggedInUser?.role === 'donor') {
-        navigate('/donor/dashboard')
-      } else if (loggedInUser?.role === 'receiver') {
-        navigate('/receiver/dashboard')
-      } else {
-        navigate('/dashboard')
-      }
+      navigate(getDashboardRouteByRole(loggedInUser?.role), { replace: true })
     } catch (err) {
       setFormError(err.message || 'Unable to log in. Please try again.')
     } finally {

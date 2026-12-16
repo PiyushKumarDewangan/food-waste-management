@@ -2,34 +2,19 @@ import { useNavigate, Navigate } from 'react-router-dom'
 import { Leaf, LogOut } from 'lucide-react'
 import Button from '../../components/ui/Button.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { ROLE_DASHBOARD_ROUTES } from '../../utils/constants'
 
 export default function Dashboard() {
   const navigate = useNavigate()
   const { user, logout } = useAuth()
 
-  // Seamlessly route donors to their complete Donor Dashboard
-  if (user?.role === 'donor') {
-    return <Navigate to="/donor/dashboard" replace />
-  }
-
-  // Seamlessly route receivers to their complete Receiver Dashboard
-  if (user?.role === 'receiver') {
-    return <Navigate to="/receiver/dashboard" replace />
-  }
-
-  // Seamlessly route volunteers to their Volunteer Dashboard
-  if (user?.role === 'volunteer') {
-    return <Navigate to="/volunteer" replace />
-  }
-
-  // Seamlessly route admins to their complete Admin Dashboard
-  if (user?.role === 'admin') {
-    return <Navigate to="/admin/dashboard" replace />
+  if (user?.role && ROLE_DASHBOARD_ROUTES[user.role]) {
+    return <Navigate to={ROLE_DASHBOARD_ROUTES[user.role]} replace />
   }
 
   const handleLogout = async () => {
     await logout()
-    navigate('/login')
+    navigate('/', { replace: true })
   }
 
   return (

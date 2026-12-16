@@ -216,7 +216,7 @@ export default function AdminLayout() {
     } catch {
       // Ignore
     } finally {
-      navigate('/login')
+      navigate('/', { replace: true })
     }
   }
 

@@ -54,7 +54,7 @@ export default function GlobalSideDrawer({
       } catch (err) {
         console.error('Logout error:', err)
       }
-      navigate('/login')
+      navigate('/', { replace: true })
     } else {
       navigate('/login')
     }

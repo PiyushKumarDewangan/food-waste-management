@@ -152,9 +152,9 @@ export default function ReceiverLayout() {
   const handleLogout = async () => {
     try {
       await logout()
-      navigate('/login')
+      navigate('/', { replace: true })
     } catch (err) {
-      navigate('/login')
+      navigate('/', { replace: true })
     }
   }
 
