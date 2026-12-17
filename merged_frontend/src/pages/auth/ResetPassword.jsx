@@ -54,7 +54,7 @@ export default function ResetPassword() {
   if (!token) {
     return (
       <AuthLayout mode="login">
-        <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-8 py-9 text-center">
+        <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-5 sm:px-8 py-7 sm:py-9 text-center">
           <span className="flex items-center justify-center w-12 h-12 rounded-full bg-accent/15 mx-auto mb-4">
             <AlertTriangle className="w-5 h-5 text-accent" />
           </span>
@@ -75,7 +75,7 @@ export default function ResetPassword() {
   if (success) {
     return (
       <AuthLayout mode="login">
-        <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-8 py-9 text-center">
+        <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-5 sm:px-8 py-7 sm:py-9 text-center">
           <span className="flex items-center justify-center w-12 h-12 rounded-full bg-primary/10 mx-auto mb-4">
             <CheckCircle2 className="w-5 h-5 text-primary" />
           </span>
@@ -93,7 +93,7 @@ export default function ResetPassword() {
 
   return (
     <AuthLayout mode="login">
-      <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-8 py-9">
+      <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-5 sm:px-8 py-7 sm:py-9">
         <Link to="/login" className="inline-flex items-center gap-1.5 text-xs text-gray-400 hover:text-primary mb-5">
           <ArrowLeft className="w-3.5 h-3.5" /> Back to login
         </Link>

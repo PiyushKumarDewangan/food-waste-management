@@ -384,21 +384,22 @@ export default function DonorProfile() {
       </div>
 
       {/* Tabs (Page 11 in PDF) */}
-      <div className="flex items-center gap-2 border-b border-gray-200 pb-1">
+      <div className="flex items-center gap-2 border-b border-gray-200 pb-1 overflow-x-auto">
         {tabs.map((tab) => {
           const Icon = tab.icon
           const isActive = activeTab === tab.key
           return (
             <button
               key={tab.key}
+              type="button"
               onClick={() => setActiveTab(tab.key)}
-              className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-all ${
+              className={`flex items-center gap-2 px-3 sm:px-4 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-all ${
                 isActive
                   ? 'bg-[#2E7D32] text-white shadow-2xs'
                   : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-3.5 h-3.5 shrink-0" />
               <span>{tab.label}</span>
             </button>
           )
@@ -796,8 +797,8 @@ export default function DonorProfile() {
 
       {/* TAB 3: Notifications */}
       {activeTab === 'notifications' && (
-        <div className="bg-white rounded-2xl border border-gray-100 p-6 sm:p-8 shadow-xs space-y-6">
-          <div className="flex items-center justify-between">
+        <div className="bg-white rounded-2xl border border-gray-100 p-5 sm:p-8 shadow-xs space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-gray-900">Notification Preferences</h3>
               <p className="text-xs text-gray-500 mt-0.5">
@@ -834,7 +835,7 @@ export default function DonorProfile() {
           ) : (
             <div className="space-y-4">
               {/* Option 1: New Food Requests */}
-              <label className="flex items-center justify-between p-4 rounded-xl border border-gray-100 hover:border-gray-200 bg-gray-50/50 cursor-pointer transition-colors">
+              <label className="flex items-center justify-between gap-3 p-4 rounded-xl border border-gray-100 hover:border-gray-200 bg-gray-50/50 cursor-pointer transition-colors">
                 <div>
                   <p className="text-xs font-bold text-gray-900">New Food Request</p>
                   <p className="text-[11px] text-gray-500">
@@ -845,12 +846,12 @@ export default function DonorProfile() {
                   type="checkbox"
                   checked={!!notificationPreferences.newFoodRequest}
                   onChange={() => handleTogglePref('newFoodRequest')}
-                  className="w-4 h-4 text-[#2E7D32] accent-[#2E7D32] rounded-sm focus:ring-[#2E7D32] cursor-pointer"
+                  className="w-4 h-4 shrink-0 text-[#2E7D32] accent-[#2E7D32] rounded-sm focus:ring-[#2E7D32] cursor-pointer"
                 />
               </label>
 
               {/* Option 2: Volunteer Courier Updates */}
-              <label className="flex items-center justify-between p-4 rounded-xl border border-gray-100 hover:border-gray-200 bg-gray-50/50 cursor-pointer transition-colors">
+              <label className="flex items-center justify-between gap-3 p-4 rounded-xl border border-gray-100 hover:border-gray-200 bg-gray-50/50 cursor-pointer transition-colors">
                 <div>
                   <p className="text-xs font-bold text-gray-900">Volunteer Courier Updates</p>
                   <p className="text-[11px] text-gray-500">
@@ -861,12 +862,12 @@ export default function DonorProfile() {
                   type="checkbox"
                   checked={!!notificationPreferences.volunteerCourierUpdates}
                   onChange={() => handleTogglePref('volunteerCourierUpdates')}
-                  className="w-4 h-4 text-[#2E7D32] accent-[#2E7D32] rounded-sm focus:ring-[#2E7D32] cursor-pointer"
+                  className="w-4 h-4 shrink-0 text-[#2E7D32] accent-[#2E7D32] rounded-sm focus:ring-[#2E7D32] cursor-pointer"
                 />
               </label>
 
               {/* Option 3: Exchange Completed */}
-              <label className="flex items-center justify-between p-4 rounded-xl border border-gray-100 hover:border-gray-200 bg-gray-50/50 cursor-pointer transition-colors">
+              <label className="flex items-center justify-between gap-3 p-4 rounded-xl border border-gray-100 hover:border-gray-200 bg-gray-50/50 cursor-pointer transition-colors">
                 <div>
                   <p className="text-xs font-bold text-gray-900">Exchange Completed</p>
                   <p className="text-[11px] text-gray-500">
@@ -877,7 +878,7 @@ export default function DonorProfile() {
                   type="checkbox"
                   checked={!!notificationPreferences.exchangeCompleted}
                   onChange={() => handleTogglePref('exchangeCompleted')}
-                  className="w-4 h-4 text-[#2E7D32] accent-[#2E7D32] rounded-sm focus:ring-[#2E7D32] cursor-pointer"
+                  className="w-4 h-4 shrink-0 text-[#2E7D32] accent-[#2E7D32] rounded-sm focus:ring-[#2E7D32] cursor-pointer"
                 />
               </label>
             </div>

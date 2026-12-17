@@ -690,7 +690,7 @@ export default function AdminFood() {
               {/* Expiry / Best Before Hours */}
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Best Before / Expiry Window *</label>
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                   {[2, 4, 8, 24, 48].map((hrs) => (
                     <button
                       key={hrs}

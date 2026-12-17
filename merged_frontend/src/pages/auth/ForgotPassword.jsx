@@ -34,7 +34,7 @@ export default function ForgotPassword() {
 
   return (
     <AuthLayout mode="login">
-      <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-8 py-9">
+      <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-5 sm:px-8 py-7 sm:py-9">
         <Link to="/login" className="inline-flex items-center gap-1.5 text-xs text-gray-400 hover:text-primary mb-5">
           <ArrowLeft className="w-3.5 h-3.5" /> Back to login
         </Link>

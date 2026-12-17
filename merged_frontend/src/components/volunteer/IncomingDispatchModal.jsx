@@ -187,11 +187,11 @@ export default function IncomingDispatchModal({ isOpen, onClose, onAccept, deliv
 
         {/* Task Vehicle Selector (Change 3: switch vehicle for this delivery only) */}
         <div className="mb-4 bg-gray-50/90 border border-gray-100 rounded-2xl p-3 space-y-2">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
             <span className="font-bold text-gray-800">Vehicle for this delivery:</span>
             <span className="text-[10px] text-gray-400 font-medium">Profile default stays intact</span>
           </div>
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
             {[
               { id: 'bicycle', label: 'Bicycle', icon: '🚲' },
               { id: 'motorcycle', label: 'Motorcycle', icon: '🛵' },

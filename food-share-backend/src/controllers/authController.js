@@ -9,7 +9,7 @@ import { RefreshToken } from '../models/RefreshToken.js'
 import { hashPassword, comparePassword } from '../utils/hashPassword.js'
 import { hashToken } from '../utils/hashToken.js'
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/generateTokens.js'
-import { sendEmail } from '../utils/sendEmail.js'
+import { sendEmail, hasEmailProviderConfigured } from '../utils/sendEmail.js'
 import { passwordResetEmail, passwordChangedEmail } from '../emails/passwordResetEmail.js'
 import { env } from '../config/env.js'
 import { logger } from '../utils/logger.js'
@@ -402,6 +402,13 @@ export const changePassword = asyncHandler(async (req, res) => {
 // POST /api/auth/forgot-password
 // ---------------------------------------------------------------------------
 export const forgotPassword = asyncHandler(async (req, res) => {
+  if (env.NODE_ENV === 'production' && !hasEmailProviderConfigured()) {
+    throw new ApiError(
+      503,
+      'Password reset email service is not configured on the server yet. Please contact the administrator.'
+    )
+  }
+
   const { email } = req.body
   const user = await User.findOne({ email: email.toLowerCase() })
 
@@ -418,7 +425,8 @@ export const forgotPassword = asyncHandler(async (req, res) => {
   user.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000) // 1 hour
   await user.save()
 
-  const resetUrl = `${env.FRONTEND_URL}/reset-password?token=${rawResetToken}`
+  const frontendBase = env.FRONTEND_URL.replace(/\/+$/, '')
+  const resetUrl = `${frontendBase}/reset-password?token=${rawResetToken}`
   const { subject, html, text } = passwordResetEmail({ fullName: user.fullName, resetUrl })
 
   try {

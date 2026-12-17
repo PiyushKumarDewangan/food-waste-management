@@ -182,7 +182,7 @@ export default function Requests() {
                       {initials}
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-bold text-gray-900">{receiverName}</h3>
                         <span className="text-[11px] text-gray-400 font-medium">
                           • {req.receiverExchangesCount ?? 0} {req.receiverExchangesCount === 1 ? 'completed exchange' : 'completed exchanges'}

@@ -3,16 +3,21 @@ import { env } from '../config/env.js'
 import { logger } from './logger.js'
 
 /**
- * Single reusable transporter. Works with any standard SMTP provider —
- * Gmail (with an App Password), SendGrid, Mailgun, Amazon SES, Resend's
- * SMTP endpoint, or a local dev catcher like Mailtrap/Ethereal.
- *
- * In development, if SMTP credentials are not configured, emails are
- * logged to the console instead of failing the request — so registration
- * and password-reset flows keep working end-to-end while you're setting
- * up a real provider.
+ * Reusable SMTP transporter (when SMTP_* variables are configured).
+ * HTTP API providers (Resend / Brevo) are preferred in cloud environments
+ * like Render where outbound SMTP ports (25/465/587) may be restricted.
  */
 let transporter = null
+
+/**
+ * Returns true if at least one real email delivery provider is configured.
+ */
+export function hasEmailProviderConfigured() {
+  if (env.RESEND_API_KEY || env.BREVO_API_KEY) {
+    return true
+  }
+  return Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS)
+}
 
 function getTransporter() {
   if (transporter) return transporter
@@ -29,12 +34,85 @@ function getTransporter() {
       user: env.SMTP_USER,
       pass: env.SMTP_PASS,
     },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
   })
 
   return transporter
 }
 
+function parseSender(rawFrom) {
+  const match = /^"?([^"<]+?)"?\s*<([^>]+)>$/.exec((rawFrom || '').trim())
+  if (match) {
+    return { name: match[1].trim(), email: match[2].trim() }
+  }
+  return { name: 'FoodShare', email: (rawFrom || 'no-reply@foodshare.org').trim() }
+}
+
+async function sendViaResend({ to, subject, html, text }) {
+  const recipients = Array.isArray(to) ? to : [to]
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: env.SMTP_FROM,
+      to: recipients,
+      subject,
+      html,
+      text,
+    }),
+    signal: AbortSignal.timeout(15000),
+  })
+
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const detail = data?.message || response.statusText || 'Request failed'
+    const label = data?.name ? ` (${response.status} ${data.name})` : ` (${response.status})`
+    const err = new Error(`Resend API error${label}: ${detail}`)
+    err.statusCode = response.status
+    throw err
+  }
+  logger.info(`Email sent via Resend to ${recipients.join(', ')} — id: ${data.id || 'n/a'}`)
+  return data
+}
+
+async function sendViaBrevo({ to, subject, html, text }) {
+  const sender = parseSender(env.SMTP_FROM)
+  const recipients = (Array.isArray(to) ? to : [to]).map((email) => ({ email }))
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'api-key': env.BREVO_API_KEY,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      sender,
+      to: recipients,
+      subject,
+      htmlContent: html,
+      textContent: text,
+    }),
+    signal: AbortSignal.timeout(15000),
+  })
+
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const err = new Error(data?.message || `Brevo API failed (${response.status})`)
+    err.statusCode = response.status
+    throw err
+  }
+  logger.info(`Email sent via Brevo to ${recipients.map((r) => r.email).join(', ')} — messageId: ${data.messageId || 'n/a'}`)
+  return data
+}
+
 /**
+ * Send an email via configured HTTP email API (Resend or Brevo) or SMTP.
+ * In development without credentials, logs the email instead of blocking.
+ *
  * @param {Object} options
  * @param {string} options.to
  * @param {string} options.subject
@@ -42,25 +120,33 @@ function getTransporter() {
  * @param {string} [options.text]
  */
 export async function sendEmail({ to, subject, html, text }) {
-  const transport = getTransporter()
+  if (env.RESEND_API_KEY) {
+    return sendViaResend({ to, subject, html, text })
+  }
 
+  if (env.BREVO_API_KEY) {
+    return sendViaBrevo({ to, subject, html, text })
+  }
+
+  const transport = getTransporter()
   if (!transport) {
-    // No SMTP configured — fall back to logging so local dev never blocks on this.
-    logger.warn('SMTP not configured — logging email instead of sending it.')
+    if (env.NODE_ENV === 'production') {
+      throw new Error('No email delivery provider (RESEND_API_KEY, BREVO_API_KEY, or SMTP_*) is configured.')
+    }
+    // No SMTP/API configured in dev — fall back to logging so local dev keeps working.
+    logger.warn('Email provider not configured — logging email instead of sending it.')
     logger.info(`[DEV EMAIL] To: ${to} | Subject: ${subject}\n${text || html}`)
     return { simulated: true }
   }
 
   const info = await transport.sendMail({
-    from: env.SMTP_FROM || `"FoodBridge" <no-reply@foodbridge.org>`,
+    from: env.SMTP_FROM,
     to,
     subject,
     html,
     text,
   })
 
-  logger.info(`Email sent to ${to} — messageId: ${info.messageId}`)
+  logger.info(`Email sent via SMTP to ${to} — messageId: ${info.messageId}`)
   return info
 }
-
-export default sendEmail

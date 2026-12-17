@@ -167,7 +167,7 @@ export default function AdminDeliveries() {
       {viewMode === 'pipeline' ? (
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
           {/* Section Subheader */}
-          <div className="p-5 border-b border-gray-100 flex items-center justify-between">
+          <div className="p-4 sm:p-5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold text-ink">Active Exchanges Pipeline</h3>
               <p className="text-xs text-gray-500">Live handoff and delivery progress</p>

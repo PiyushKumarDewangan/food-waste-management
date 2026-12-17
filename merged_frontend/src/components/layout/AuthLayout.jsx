@@ -21,7 +21,7 @@ export default function AuthLayout({ mode = 'login', leftHeading, leftSubheading
 
       <AuthLeftPanel mode={mode} heading={leftHeading} subheading={leftSubheading} />
 
-      <div className="relative flex-1 flex flex-col items-center justify-center px-6 py-14">
+      <div className="relative flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-10 sm:py-14">
         {/* Top Header Bar with Hamburger Button for Global Side Menu */}
         {/* <div className="absolute top-4 left-4 sm:top-6 sm:left-6 z-20 flex items-center gap-3">
           <button

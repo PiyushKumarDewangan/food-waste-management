@@ -435,8 +435,8 @@ export default function ReceiverLayout() {
 
               {/* Notification Popover Dropdown */}
               {showNotifications && (
-                <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] sm:w-96 bg-white rounded-2xl shadow-xl border border-gray-100 p-4 z-50 animate-in fade-in duration-150">
-                  <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+                <div className="fixed inset-x-3 top-16 sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2 w-auto sm:w-96 bg-white rounded-2xl shadow-xl border border-gray-100 p-4 z-50 animate-in fade-in duration-150">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-gray-100">
                     <div className="flex items-center gap-2">
                       <p className="font-bold text-sm text-gray-900">Notifications</p>
                       {badges.notifications > 0 && (
