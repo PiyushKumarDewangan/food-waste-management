@@ -43,25 +43,49 @@ function getTransporter() {
 }
 
 function parseSender(rawFrom) {
-  const match = /^"?([^"<]+?)"?\s*<([^>]+)>$/.exec((rawFrom || '').trim())
-  if (match) {
-    return { name: match[1].trim(), email: match[2].trim() }
+  let cleaned = String(rawFrom || '').trim()
+  // Strip accidental enclosing quotes around the whole value (e.g. from pasting into Render UI)
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"') && !cleaned.slice(1, -1).includes('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'") && !cleaned.slice(1, -1).includes("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim()
   }
-  return { name: 'FoodShare', email: (rawFrom || 'no-reply@foodshare.org').trim() }
+
+  const emailMatch = /<([^<>\s]+@[^<>\s]+)>/.exec(cleaned) || /([^\s<>"']+@[^\s<>"']+)/.exec(cleaned)
+  const email = (emailMatch ? emailMatch[1] : 'no-reply@foodshare.org').replace(/^['"<]+|['">]+$/g, '').trim()
+
+  const beforeAngle = cleaned.includes('<') ? cleaned.slice(0, cleaned.indexOf('<')).trim() : ''
+  const name = beforeAngle.replace(/^["']+|["']+$/g, '').trim() || 'FoodShare'
+
+  return { name, email }
 }
 
 function getFallbackCapableSender() {
   const parsed = parseSender(env.SMTP_FROM)
+  if (env.BREVO_SENDER_EMAIL && env.BREVO_SENDER_EMAIL.includes('@')) {
+    return { name: parsed.name || 'FoodShare', email: parseSender(env.BREVO_SENDER_EMAIL).email }
+  }
   const lower = parsed.email.toLowerCase()
   const isResendOrPlaceholder = lower.endsWith('@resend.dev') || lower.endsWith('@foodshare.org')
   if (isResendOrPlaceholder && env.SMTP_USER && env.SMTP_USER.includes('@')) {
-    return { name: parsed.name || 'FoodShare', email: env.SMTP_USER.trim() }
+    return { name: parsed.name || 'FoodShare', email: parseSender(env.SMTP_USER).email }
   }
   return parsed
 }
 
+function sanitizeProviderDetail(rawMessage) {
+  return String(rawMessage || '')
+    .replace(/re_[A-Za-z0-9_]+|xkeysib-[A-Za-z0-9-]+/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140)
+}
+
 async function sendViaResend({ to, subject, html, text }) {
   const recipients = Array.isArray(to) ? to : [to]
+  const parsed = parseSender(env.SMTP_FROM)
+  const fromHeader = `${parsed.name} <${parsed.email}>`
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -69,7 +93,7 @@ async function sendViaResend({ to, subject, html, text }) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      from: env.SMTP_FROM,
+      from: fromHeader,
       to: recipients,
       subject,
       html,
@@ -84,9 +108,10 @@ async function sendViaResend({ to, subject, html, text }) {
     const label = data?.name ? ` (${response.status} ${data.name})` : ` (${response.status})`
     const err = new Error(`Resend API error${label}: ${detail}`)
     err.statusCode = response.status
+    err.providerDetail = sanitizeProviderDetail(detail)
     const lowerDetail = String(detail).toLowerCase()
     if (
-      response.status === 403 &&
+      (response.status === 403 || response.status === 422) &&
       (lowerDetail.includes('only send testing emails') ||
         lowerDetail.includes('verify a domain') ||
         lowerDetail.includes('domain is not verified'))
@@ -101,7 +126,7 @@ async function sendViaResend({ to, subject, html, text }) {
 
 async function sendViaBrevo({ to, subject, html, text }) {
   const sender = getFallbackCapableSender()
-  const recipients = (Array.isArray(to) ? to : [to]).map((email) => ({ email }))
+  const recipients = (Array.isArray(to) ? to : [to]).map((email) => ({ email: String(email).trim() }))
   const response = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
     headers: {
@@ -120,8 +145,10 @@ async function sendViaBrevo({ to, subject, html, text }) {
 
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
-    const err = new Error(data?.message || `Brevo API failed (${response.status})`)
+    const detail = data?.message || data?.code || `Brevo API failed (${response.status})`
+    const err = new Error(detail)
     err.statusCode = response.status
+    err.providerDetail = sanitizeProviderDetail(detail)
     throw err
   }
   logger.info(`Email sent via Brevo to ${recipients.map((r) => r.email).join(', ')} — messageId: ${data.messageId || 'n/a'}`)
@@ -188,13 +215,14 @@ export async function sendEmail({ to, subject, html, text, suppressBodyLog = fal
     } catch (err) {
       lastError = err
       const codeOrStatus = err?.statusCode || err?.code || 'ERR'
-      failureSummaries.push(`${provider.name} (${codeOrStatus})`)
+      const detail = err?.providerDetail || sanitizeProviderDetail(err?.message)
+      failureSummaries.push(detail ? `${provider.name} (${codeOrStatus}): ${detail}` : `${provider.name} (${codeOrStatus})`)
       logger.warn(`${provider.name} delivery attempt failed: ${err.message}`)
     }
   }
 
   if (lastError && failureSummaries.length > 0) {
-    lastError.providerSummary = failureSummaries.join(', ')
+    lastError.providerSummary = failureSummaries.join(' | ')
   }
   throw lastError
 }

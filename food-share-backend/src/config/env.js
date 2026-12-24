@@ -44,6 +44,7 @@ export const env = {
   // for password-reset emails to deliver.
   RESEND_API_KEY: (process.env.RESEND_API_KEY || '').trim(),
   BREVO_API_KEY: (process.env.BREVO_API_KEY || '').trim(),
+  BREVO_SENDER_EMAIL: (process.env.BREVO_SENDER_EMAIL || '').trim(),
   SMTP_HOST: (process.env.SMTP_HOST || '').trim(),
   SMTP_PORT: Number(process.env.SMTP_PORT) || 587,
   SMTP_USER: (process.env.SMTP_USER || '').trim(),
