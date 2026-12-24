@@ -8,10 +8,32 @@ export function validateRequired(value, fieldLabel = 'This field') {
   return ''
 }
 
+const EMAIL_DOMAIN_TYPOS = {
+  'gmail.cor': 'gmail.com',
+  'gmail.con': 'gmail.com',
+  'gmail.cmo': 'gmail.com',
+  'gmail.om': 'gmail.com',
+  'gmai.com': 'gmail.com',
+  'gmial.com': 'gmail.com',
+  'gmal.com': 'gmail.com',
+  'yahoo.cor': 'yahoo.com',
+  'yahoo.con': 'yahoo.com',
+  'yaho.com': 'yahoo.com',
+  'outlook.cor': 'outlook.com',
+  'outlook.con': 'outlook.com',
+  'hotmail.cor': 'hotmail.com',
+  'hotmail.con': 'hotmail.com',
+}
+
 export function validateEmail(value) {
-  if (!value) return 'Email address is required.'
+  const clean = String(value || '').trim()
+  if (!clean) return 'Email address is required.'
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-  if (!emailRegex.test(value)) return 'Enter a valid email address.'
+  if (!emailRegex.test(clean)) return 'Enter a valid email address.'
+  const domain = clean.split('@')[1]?.toLowerCase()
+  if (domain && EMAIL_DOMAIN_TYPOS[domain]) {
+    return `Did you mean @${EMAIL_DOMAIN_TYPOS[domain]}? Please check your email address.`
+  }
   return ''
 }
 

@@ -98,7 +98,7 @@ async function issueRegistrationEmailOtp(req, res, { isResend = false } = {}) {
   const cleanPhone = req.body.phone ? String(req.body.phone).trim() : ''
 
   // Check duplicate email (and phone if supplied) before sending any OTP
-  const existingEmailUser = await User.findOne({ email: cleanEmail })
+  const existingEmailUser = await User.findOne({ email: { $in: buildEmailLookupCandidates(cleanEmail) } })
   if (existingEmailUser) {
     throw new ApiError(409, 'An account with this email already exists. Please log in instead.')
   }
@@ -187,7 +187,17 @@ async function issueRegistrationEmailOtp(req, res, { isResend = false } = {}) {
     record.otpHash = null
     await record.save().catch(() => {})
     logger.error(`Failed to send registration email OTP to ${cleanEmail}:`, err.message)
-    throw new ApiError(502, 'Unable to send verification email right now. Please try again in a moment.')
+    if (err?.code === 'NO_EMAIL_PROVIDER' || !hasEmailProviderConfigured()) {
+      throw new ApiError(503, 'Verification email service is not configured on the server yet. Please contact the administrator.')
+    }
+    if (err?.isSandboxRestriction) {
+      throw new ApiError(
+        502,
+        'Verification email could not be sent because the server email sender is restricted to test recipients. Please configure a verified sending domain, Brevo API key, or SMTP on the server.'
+      )
+    }
+    const detailSuffix = err?.providerSummary ? ` [${err.providerSummary}]` : ''
+    throw new ApiError(502, `Unable to send verification email right now${detailSuffix}. Please try again in a moment.`)
   }
 
   return res.status(200).json(
