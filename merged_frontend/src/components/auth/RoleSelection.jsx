@@ -26,7 +26,7 @@ export default function RoleSelection() {
   const handleBack = () => navigate('/register/account')
 
   return (
-    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-8 py-9">
+    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-5 sm:px-8 py-7 sm:py-9">
       <h1 className="text-xl font-bold text-ink">How would you like to contribute?</h1>
       <p className="text-sm text-gray-500 mt-1 mb-6">
         Choose the role that best describes you. You can add another role later.

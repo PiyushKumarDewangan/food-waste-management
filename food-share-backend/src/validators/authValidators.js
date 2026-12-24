@@ -24,8 +24,32 @@ const accountDetailRules = [
 // all need: Full Name,Email,Phone,Password,City.
 // Instead of writing those validations 3 times, you write them once
 
+export const sendEmailOtpValidator = [
+  body('email').trim().isEmail().withMessage('Enter a valid email address.').normalizeEmail(),
+  body('fullName').optional().trim().isLength({ max: 120 }).withMessage('Full name is too long.'),
+  body('phone')
+    .optional({ checkFalsy: true })
+    .trim()
+    .matches(/^[0-9+\s-]{6,15}$/)
+    .withMessage('Enter a valid phone number.'),
+]
+
+export const verifyEmailOtpValidator = [
+  body('email').trim().isEmail().withMessage('Enter a valid email address.').normalizeEmail(),
+  body('otp')
+    .trim()
+    .matches(/^\d{6}$/)
+    .withMessage('Enter the 6-digit verification code sent to your email.'),
+]
+
+const emailVerificationProofRule = body('emailVerificationToken')
+  .trim()
+  .notEmpty()
+  .withMessage('Please verify your email address with the OTP before completing registration.')
+
 export const registerDonorValidator = [
   ...accountDetailRules,
+  emailVerificationProofRule,
   // copies all common validation
   body('donorType').isIn(['individual', 'business']).withMessage('Invalid account type.'),
   body('organizationName')
@@ -42,6 +66,7 @@ export const registerDonorValidator = [
 
 export const registerReceiverValidator = [
   ...accountDetailRules,
+  emailVerificationProofRule,
   body('organizationName').trim().notEmpty().withMessage('Organization name is required.'),
   body('contactPerson').trim().notEmpty().withMessage('Contact person name is required.'),
   body('organizationAddress').trim().notEmpty().withMessage('Organization address is required.'),
@@ -51,6 +76,7 @@ export const registerReceiverValidator = [
 
 export const registerVolunteerValidator = [
   ...accountDetailRules,
+  emailVerificationProofRule,
   body('availableDays').custom((value) => {
     const days = Array.isArray(value) ? value : JSON.parse(value || '[]')
     if (!days.length) throw new Error('Select at least one available day.')

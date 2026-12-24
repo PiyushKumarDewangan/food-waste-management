@@ -18,7 +18,7 @@ export default function RegisterStepper({ activeKey, completedSteps = [] }) {
             <div className="flex flex-col items-center gap-1.5">
               <span
                 aria-current={isActive ? 'step' : undefined}
-                className={`flex items-center justify-center w-7 h-7 rounded-full text-xs font-semibold transition-colors ${
+                className={`flex items-center justify-center w-6 h-6 sm:w-7 sm:h-7 rounded-full text-[11px] sm:text-xs font-semibold transition-colors ${
                   isCompleted
                     ? 'bg-primary text-white'
                     : isActive
@@ -29,7 +29,7 @@ export default function RegisterStepper({ activeKey, completedSteps = [] }) {
                 {isCompleted ? <Check className="w-3.5 h-3.5" /> : index + 1}
               </span>
               <span
-                className={`text-[10px] font-medium whitespace-nowrap ${
+                className={`text-[9px] sm:text-[10px] font-medium whitespace-nowrap ${
                   isActive ? 'text-primary' : isCompleted ? 'text-ink' : 'text-gray-400'
                 }`}
               >
@@ -38,7 +38,7 @@ export default function RegisterStepper({ activeKey, completedSteps = [] }) {
             </div>
             {!isLast && (
               <span
-                className={`h-0.5 flex-1 mx-2 mb-4 rounded-full transition-colors ${
+                className={`h-0.5 flex-1 mx-1 sm:mx-2 mb-4 rounded-full transition-colors ${
                   isCompleted ? 'bg-primary' : 'bg-gray-200'
                 }`}
                 aria-hidden="true"

@@ -409,7 +409,7 @@ export default function AddFood() {
                   setCoords({ lat: loc.lat, lng: loc.lng })
                 }
               }}
-              placeholder="e.g. 742 Evergreen Terrace, San Francisco, CA"
+              placeholder="e.g. Street, Sector / Neighborhood, City"
               currentCoords={coords}
               required
             />

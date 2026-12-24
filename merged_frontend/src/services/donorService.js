@@ -25,11 +25,15 @@ export const donorService = {
   respondToRequest: (id, action, deliveryType = 'volunteer_delivery') =>
     apiClient.patch(`/donors/me/requests/${id}`, { action, deliveryType }),
 
-  // Exchanges
+  // Exchanges & Handover Verification
   getExchanges: (status = 'all') =>
     apiClient.get(`/donors/me/exchanges${status ? `?status=${status}` : ''}`),
   updateExchangeStatus: (id, status, note = '', verificationCode = '') =>
     apiClient.patch(`/donors/me/exchanges/${id}/status`, { status, note, verificationCode }),
+  verifyReceiverCode: (id, code) =>
+    apiClient.post(`/donors/me/exchanges/${id}/verify-receiver-code`, { code }),
+  verifyVolunteerPickup: (id, code) =>
+    apiClient.post(`/donors/me/exchanges/${id}/verify-volunteer-pickup`, { code }),
   submitFeedback: (id, rating, comment) =>
     apiClient.post(`/donors/me/exchanges/${id}/feedback`, { rating, comment }),
 

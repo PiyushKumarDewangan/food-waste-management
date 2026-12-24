@@ -39,10 +39,11 @@ const receiverProfileSchema = new mongoose.Schema(
     phone: { type: String, default: '+1 (555) 280-4400' },
     email: { type: String, default: 'contact@hopeharbor.org' },
     website: { type: String, default: '' },
-    dropoffAddress: { type: String, default: '87 Elm Street, Downtown, CA 90210' },
+    dropoffAddress: { type: String, default: '' },
     about: { type: String, default: '' },
     lat: { type: Number, default: null },
     lng: { type: Number, default: null },
+    locationConfirmed: { type: Boolean, default: false },
 
     capacity: {
       storageTypes: {

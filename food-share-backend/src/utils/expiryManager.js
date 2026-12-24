@@ -96,11 +96,24 @@ async function cancelExpiredExchange(exchange, donation) {
     exchange.status = 'cancelled'
     exchange.volunteerStatus = 'none'
     exchange.stage = 1
+    exchange.pickupCode = null
+    exchange.deliveryCode = null
+    const now = new Date()
+    if (exchange.verification?.pickup) {
+      exchange.verification.pickup.codeHash = null
+      exchange.verification.pickup.codeEncrypted = null
+      exchange.verification.pickup.expiresAt = now
+    }
+    if (exchange.verification?.delivery) {
+      exchange.verification.delivery.codeHash = null
+      exchange.verification.delivery.codeEncrypted = null
+      exchange.verification.delivery.expiresAt = now
+    }
 
     exchange.timeline.push({
       step: 'cancelled',
       title: 'Order Cancelled (Food Expired)',
-      time: new Date(),
+      time: now,
       actor: 'System',
       note: `The safe consumption window for "${foodTitle}" has passed. Order automatically cancelled for food safety.`,
     })

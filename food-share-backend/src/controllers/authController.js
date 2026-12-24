@@ -2,6 +2,7 @@ import { asyncHandler } from '../utils/asyncHandler.js'
 import { ApiError } from '../utils/ApiError.js'
 import { ApiResponse } from '../utils/ApiResponse.js'
 import { User } from '../models/User.js'
+import { EmailVerification } from '../models/EmailVerification.js'
 import { DonorProfile } from '../models/DonorProfile.js'
 import { ReceiverProfile } from '../models/ReceiverProfile.js'
 import { VolunteerProfile } from '../models/VolunteerProfile.js'
@@ -11,6 +12,22 @@ import { hashToken } from '../utils/hashToken.js'
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/generateTokens.js'
 import { sendEmail, hasEmailProviderConfigured } from '../utils/sendEmail.js'
 import { passwordResetEmail, passwordChangedEmail } from '../emails/passwordResetEmail.js'
+import { emailVerificationOtpEmail } from '../emails/emailVerificationEmail.js'
+import {
+  EMAIL_OTP_EXPIRY_MS,
+  EMAIL_OTP_RESEND_COOLDOWN_MS,
+  EMAIL_OTP_MAX_ATTEMPTS,
+  EMAIL_OTP_LOCKOUT_MS,
+  EMAIL_VERIFICATION_SESSION_TTL_MS,
+  normalizeEmailKey,
+  normalizeEmailOtpInput,
+  generateEmailOtp,
+  hashEmailOtp,
+  compareEmailOtp,
+  generateVerificationProofToken,
+  hashVerificationProofToken,
+  compareVerificationProofToken,
+} from '../utils/emailOtpVerification.js'
 import { env } from '../config/env.js'
 import { logger } from '../utils/logger.js'
 import crypto from 'crypto' // generate secure random reset tokens for password reset links
@@ -42,9 +59,6 @@ function getClearCookieOptions(req) {
     path: '/api/auth',
   }
 }
-//These helpers store all settings used when creating and clearing the refresh-token cookie
-//A web cookie is a small text file that a website's server sends to your web browser and stores on your computer or device when you visit a site
-//Because standard web browsing protocol (HTTP) doesn't naturally remember past activity, cookies act as a website's memory to help it recognize your device and actions as you move from page to page or return later
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -55,33 +69,265 @@ async function issueTokens(res, user, req) {
   const rawRefreshToken = generateRefreshToken(user)
 
   const decoded = verifyRefreshToken(rawRefreshToken)
-  //Immediately verifies and decodes the refresh token. Why? Because we need its expiry date.
   await RefreshToken.create({
     user: user._id,
     tokenHash: hashToken(rawRefreshToken),
     expiresAt: new Date(decoded.exp * 1000),
     createdByIp: req.ip,
-  })//Creates cookie in browser
+  })
 
   res.cookie(env.REFRESH_COOKIE_NAME, rawRefreshToken, getRefreshCookieOptions(req))
   return accessToken
 }
-// Purpose: Generate tokens, Save refresh token, Set cookie, Return access token
-/* Browser:
-  Refresh Token Cookie
-
-Frontend:
-  Access Token
-
-Database:
-  Hashed Refresh Token
-*/
 
 function checkDuplicateEmailOrPhone(email, phone) {
-  return User.findOne({ $or: [{ email }, { phone }] })
+  const cleanEmail = normalizeEmailKey(email)
+  if (phone) {
+    return User.findOne({ $or: [{ email: cleanEmail }, { phone: String(phone).trim() }] })
+  }
+  return User.findOne({ email: cleanEmail })
 }
-//Before creating a new user, we must ensure:
-//Email is unique, Phone is unique.
+
+async function issueRegistrationEmailOtp(req, res, { isResend = false } = {}) {
+  const cleanEmail = normalizeEmailKey(req.body.email)
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new ApiError(400, 'Please provide a valid email address.')
+  }
+  const fullName = String(req.body.fullName || '').trim()
+  const cleanPhone = req.body.phone ? String(req.body.phone).trim() : ''
+
+  // Check duplicate email (and phone if supplied) before sending any OTP
+  const existingEmailUser = await User.findOne({ email: cleanEmail })
+  if (existingEmailUser) {
+    throw new ApiError(409, 'An account with this email already exists. Please log in instead.')
+  }
+  if (cleanPhone) {
+    const existingPhoneUser = await User.findOne({ phone: cleanPhone })
+    if (existingPhoneUser) {
+      throw new ApiError(409, 'An account with this phone number already exists.')
+    }
+  }
+
+  const now = new Date()
+  let record = await EmailVerification.findOne({ email: cleanEmail }).select('+otpHash')
+
+  if (record?.lockedUntil && new Date(record.lockedUntil) > now) {
+    const waitMins = Math.max(1, Math.ceil((new Date(record.lockedUntil).getTime() - now.getTime()) / 60000))
+    throw new ApiError(429, `Too many failed verification attempts. Please wait ${waitMins} minute(s) before requesting a new code.`)
+  }
+
+  if (record?.lastSentAt) {
+    const elapsedMs = now.getTime() - new Date(record.lastSentAt).getTime()
+    if (elapsedMs < EMAIL_OTP_RESEND_COOLDOWN_MS) {
+      const waitSec = Math.max(1, Math.ceil((EMAIL_OTP_RESEND_COOLDOWN_MS - elapsedMs) / 1000))
+      res.set('Retry-After', String(waitSec))
+      throw new ApiError(429, `Please wait ${waitSec}s before requesting another verification code.`, [
+        { retryAfterSeconds: waitSec },
+      ])
+    }
+  }
+
+  const otp = generateEmailOtp()
+  const otpHash = hashEmailOtp(cleanEmail, otp)
+  const expiresAt = new Date(now.getTime() + EMAIL_OTP_EXPIRY_MS)
+  const prevLastSentAt = record?.lastSentAt || null
+  const prevResendCount = record?.resendCount || 0
+
+  if (!record) {
+    record = new EmailVerification({
+      email: cleanEmail,
+      fullName,
+      otpHash,
+      verifiedTokenHash: null,
+      isVerified: false,
+      attempts: 0,
+      maxAttempts: EMAIL_OTP_MAX_ATTEMPTS,
+      lockedUntil: null,
+      expiresAt,
+      verificationExpiresAt: null,
+      verifiedAt: null,
+      lastSentAt: now,
+      resendCount: 0,
+      consumedAt: null,
+    })
+  } else {
+    if (fullName) record.fullName = fullName
+    record.otpHash = otpHash
+    record.verifiedTokenHash = null
+    record.isVerified = false
+    record.attempts = 0
+    record.maxAttempts = EMAIL_OTP_MAX_ATTEMPTS
+    record.lockedUntil = null
+    record.expiresAt = expiresAt
+    record.verificationExpiresAt = null
+    record.verifiedAt = null
+    record.lastSentAt = now
+    record.resendCount = isResend ? prevResendCount + 1 : prevResendCount
+    record.consumedAt = null
+  }
+
+  await record.save()
+
+  const emailContent = emailVerificationOtpEmail({
+    fullName: record.fullName || fullName,
+    otp,
+    expiryMinutes: 5,
+  })
+
+  try {
+    await sendEmail({
+      to: cleanEmail,
+      ...emailContent,
+      suppressBodyLog: true,
+    })
+  } catch (err) {
+    // Roll back cooldown/OTP if email dispatch failed so the user can retry immediately
+    record.lastSentAt = prevLastSentAt
+    record.otpHash = null
+    await record.save().catch(() => {})
+    logger.error(`Failed to send registration email OTP to ${cleanEmail}:`, err.message)
+    throw new ApiError(502, 'Unable to send verification email right now. Please try again in a moment.')
+  }
+
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      {
+        email: cleanEmail,
+        expiresInSeconds: Math.round(EMAIL_OTP_EXPIRY_MS / 1000),
+        cooldownSeconds: Math.round(EMAIL_OTP_RESEND_COOLDOWN_MS / 1000),
+      },
+      isResend
+        ? 'A new 6-digit verification code has been sent to your email.'
+        : 'A 6-digit verification code has been sent to your email.'
+    )
+  )
+}
+
+async function requireVerifiedRegistrationEmail(email, emailVerificationToken) {
+  const cleanEmail = normalizeEmailKey(email)
+  const record = await EmailVerification.findOne({ email: cleanEmail }).select('+verifiedTokenHash')
+
+  if (!record || !record.isVerified || record.consumedAt) {
+    throw new ApiError(403, 'Email verification is required before completing registration.')
+  }
+
+  const now = new Date()
+  if (!record.verificationExpiresAt || new Date(record.verificationExpiresAt) <= now) {
+    throw new ApiError(403, 'Your email verification session expired. Please verify your email again.')
+  }
+
+  if (!compareVerificationProofToken(cleanEmail, emailVerificationToken, record.verifiedTokenHash)) {
+    throw new ApiError(403, 'Invalid email verification token. Please verify your email again.')
+  }
+
+  return record
+}
+
+async function consumeVerifiedRegistrationEmail(verificationRecordId) {
+  if (!verificationRecordId) return
+  await EmailVerification.updateOne(
+    { _id: verificationRecordId },
+    {
+      $set: {
+        consumedAt: new Date(),
+        verifiedTokenHash: null,
+        otpHash: null,
+      },
+    }
+  ).catch(() => {})
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/auth/email-otp/send
+// ---------------------------------------------------------------------------
+export const sendRegistrationEmailOtp = asyncHandler(async (req, res) => {
+  return issueRegistrationEmailOtp(req, res, { isResend: false })
+})
+
+// ---------------------------------------------------------------------------
+// POST /api/auth/email-otp/resend
+// ---------------------------------------------------------------------------
+export const resendRegistrationEmailOtp = asyncHandler(async (req, res) => {
+  return issueRegistrationEmailOtp(req, res, { isResend: true })
+})
+
+// ---------------------------------------------------------------------------
+// POST /api/auth/email-otp/verify
+// ---------------------------------------------------------------------------
+export const verifyRegistrationEmailOtp = asyncHandler(async (req, res) => {
+  const cleanEmail = normalizeEmailKey(req.body.email)
+  const cleanOtp = normalizeEmailOtpInput(req.body.otp)
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new ApiError(400, 'Please provide a valid email address.')
+  }
+
+  const existingUser = await User.findOne({ email: cleanEmail })
+  if (existingUser) {
+    throw new ApiError(409, 'An account with this email already exists. Please log in instead.')
+  }
+
+  const record = await EmailVerification.findOne({ email: cleanEmail }).select('+otpHash')
+  if (!record) {
+    throw new ApiError(400, 'No verification code found for this email. Please request a verification code first.')
+  }
+
+  const now = new Date()
+  if (record.lockedUntil && new Date(record.lockedUntil) > now) {
+    const waitMins = Math.max(1, Math.ceil((new Date(record.lockedUntil).getTime() - now.getTime()) / 60000))
+    throw new ApiError(429, `Too many incorrect attempts. Please try again in ${waitMins} minute(s).`)
+  }
+
+  if (!record.otpHash || !record.expiresAt || new Date(record.expiresAt) <= now) {
+    throw new ApiError(400, 'Verification code has expired. Please click Resend OTP to receive a new code.')
+  }
+
+  const isMatch = compareEmailOtp(cleanEmail, cleanOtp, record.otpHash)
+  if (!isMatch) {
+    const nextAttempts = (record.attempts || 0) + 1
+    const maxAttempts = record.maxAttempts || EMAIL_OTP_MAX_ATTEMPTS
+    if (nextAttempts >= maxAttempts) {
+      record.attempts = 0
+      record.otpHash = null
+      record.isVerified = false
+      record.lockedUntil = new Date(now.getTime() + EMAIL_OTP_LOCKOUT_MS)
+      await record.save()
+      throw new ApiError(429, 'Too many incorrect verification code attempts. Locked for 10 minutes.')
+    }
+
+    record.attempts = nextAttempts
+    record.isVerified = false
+    await record.save()
+    const remaining = maxAttempts - nextAttempts
+    throw new ApiError(
+      400,
+      `Incorrect verification code. Please check your email and try again (${remaining} attempt${remaining === 1 ? '' : 's'} remaining).`
+    )
+  }
+
+  const proofToken = generateVerificationProofToken()
+  record.isVerified = true
+  record.verifiedAt = now
+  record.verificationExpiresAt = new Date(now.getTime() + EMAIL_VERIFICATION_SESSION_TTL_MS)
+  record.verifiedTokenHash = hashVerificationProofToken(cleanEmail, proofToken)
+  record.otpHash = null
+  record.attempts = 0
+  record.lockedUntil = null
+  record.consumedAt = null
+  await record.save()
+
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      {
+        email: cleanEmail,
+        emailVerified: true,
+        emailVerificationToken: proofToken,
+      },
+      'Email verified successfully! Continue to complete your registration.'
+    )
+  )
+})
 
 // ---------------------------------------------------------------------------
 // POST /api/auth/register/donor
@@ -89,22 +335,35 @@ function checkDuplicateEmailOrPhone(email, phone) {
 export const registerDonor = asyncHandler(async (req, res) => {
   const {
     fullName, email, phone, password, city,
+    emailVerificationToken,
     donorType, organizationName, pickupAddress, pickupAvailability, foodSafetyAccepted,
   } = req.body
-// object destructuring
 
   const existing = await checkDuplicateEmailOrPhone(email, phone)
   if (existing) throw new ApiError(409, 'An account with this email or phone already exists.')
-    // 409: Requested data conflicts with existing data
+
+  const verificationRecord = await requireVerifiedRegistrationEmail(email, emailVerificationToken)
 
   const passwordHash = await hashPassword(password)
- 
-  const user = await User.create({
-    fullName, email, phone, city,
-    passwordHash,
-    role: 'donor',
-    status: 'active', // Donors are auto-verified per product spec
-  })
+
+  let user
+  try {
+    user = await User.create({
+      fullName,
+      email: normalizeEmailKey(email),
+      phone: String(phone).trim(),
+      city,
+      passwordHash,
+      role: 'donor',
+      status: 'active', // Donors are auto-verified per product spec
+      isEmailVerified: true,
+    })
+  } catch (err) {
+    if (err?.code === 11000) {
+      throw new ApiError(409, 'An account with this email or phone already exists.')
+    }
+    throw err
+  }
 
   await DonorProfile.create({
     user: user._id,
@@ -115,12 +374,13 @@ export const registerDonor = asyncHandler(async (req, res) => {
     foodSafetyAccepted: foodSafetyAccepted === true || foodSafetyAccepted === 'true',
   })
 
+  await consumeVerifiedRegistrationEmail(verificationRecord._id)
+
   const accessToken = await issueTokens(res, user, req)
 
   return res
     .status(201)
     .json(new ApiResponse(201, { accessToken, user: user.toSafeObject(), status: 'active' }, 'Donor account created successfully.'))
-    // 201: A new resource was created.
 })
 
 // ---------------------------------------------------------------------------
@@ -129,31 +389,49 @@ export const registerDonor = asyncHandler(async (req, res) => {
 export const registerReceiver = asyncHandler(async (req, res) => {
   const {
     fullName, email, phone, password, city,
+    emailVerificationToken,
     organizationName, contactPerson, organizationAddress, storageCapacity, operatingHours,
   } = req.body
 
   const existing = await checkDuplicateEmailOrPhone(email, phone)
   if (existing) throw new ApiError(409, 'An account with this email or phone already exists.')
 
+  const verificationRecord = await requireVerifiedRegistrationEmail(email, emailVerificationToken)
+
   const passwordHash = await hashPassword(password)
 
-  const user = await User.create({
-    fullName, email, phone, city,
-    passwordHash,
-    role: 'receiver',
-    status: 'pending_review', // Requires admin approval before login is allowed
-  })
+  let user
+  try {
+    user = await User.create({
+      fullName,
+      email: normalizeEmailKey(email),
+      phone: String(phone).trim(),
+      city,
+      passwordHash,
+      role: 'receiver',
+      status: 'pending_review', // Requires admin approval before login is allowed
+      isEmailVerified: true,
+    })
+  } catch (err) {
+    if (err?.code === 11000) {
+      throw new ApiError(409, 'An account with this email or phone already exists.')
+    }
+    throw err
+  }
 
   await ReceiverProfile.create({
     user: user._id,
     organizationName,
     contactPerson,
     organizationAddress,
+    dropoffAddress: organizationAddress,
     storageCapacity,
     operatingHours,
     verificationDocumentUrl: req.file ? `/uploads/verification-docs/${req.file.filename}` : null,
     verificationDocumentOriginalName: req.file ? req.file.originalname : null,
   })
+
+  await consumeVerifiedRegistrationEmail(verificationRecord._id)
 
   // No tokens issued yet — the account must be approved before the user can log in.
   return res
@@ -167,20 +445,35 @@ export const registerReceiver = asyncHandler(async (req, res) => {
 export const registerVolunteer = asyncHandler(async (req, res) => {
   const {
     fullName, email, phone, password, city,
+    emailVerificationToken,
     availableDays, preferredTime, serviceRadius, transportType, vehicleNumber, guidelinesAccepted,
   } = req.body
 
   const existing = await checkDuplicateEmailOrPhone(email, phone)
   if (existing) throw new ApiError(409, 'An account with this email or phone already exists.')
 
+  const verificationRecord = await requireVerifiedRegistrationEmail(email, emailVerificationToken)
+
   const passwordHash = await hashPassword(password)
 
-  const user = await User.create({
-    fullName, email, phone, city,
-    passwordHash,
-    role: 'volunteer',
-    status: 'pending_review',
-  })
+  let user
+  try {
+    user = await User.create({
+      fullName,
+      email: normalizeEmailKey(email),
+      phone: String(phone).trim(),
+      city,
+      passwordHash,
+      role: 'volunteer',
+      status: 'pending_review',
+      isEmailVerified: true,
+    })
+  } catch (err) {
+    if (err?.code === 11000) {
+      throw new ApiError(409, 'An account with this email or phone already exists.')
+    }
+    throw err
+  }
 
   const parsedDays = Array.isArray(availableDays) ? availableDays : JSON.parse(availableDays || '[]')
 
@@ -189,10 +482,13 @@ export const registerVolunteer = asyncHandler(async (req, res) => {
     availableDays: parsedDays,
     preferredTime,
     serviceRadius,
+    operatingNeighborhood: (req.body.operatingNeighborhood || city || '').trim(),
     transportType,
     vehicleNumber: vehicleNumber || '',
     guidelinesAccepted: guidelinesAccepted === true || guidelinesAccepted === 'true',
   })
+
+  await consumeVerifiedRegistrationEmail(verificationRecord._id)
 
   return res
     .status(201)
@@ -217,6 +513,10 @@ export const login = asyncHandler(async (req, res) => {
 
   const isPasswordValid = await comparePassword(password, user.passwordHash)
   if (!isPasswordValid) throw new ApiError(401, 'Invalid email/phone or password.')
+
+  if (!user.isEmailVerified) {
+    throw new ApiError(403, 'Please verify your email address before logging in.')
+  }
 
   if (user.status === 'pending_review') {
     throw new ApiError(403, 'Your account is still under review. We will notify you once approved.')
@@ -269,6 +569,10 @@ export const refresh = asyncHandler(async (req, res) => {
 
   const user = await User.findById(decoded.sub)
   if (!user) throw new ApiError(401, 'User account no longer exists.')
+  if (!user.isEmailVerified || user.status !== 'active') {
+    res.clearCookie(env.REFRESH_COOKIE_NAME, getClearCookieOptions(req))
+    throw new ApiError(403, 'Account not verified or inactive. Please verify and log in again.')
+  }
 
   // Rotate: revoke the old token, issue a brand new one.
   storedToken.revoked = true

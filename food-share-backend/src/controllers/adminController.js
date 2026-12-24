@@ -10,6 +10,7 @@ import { FoodDonation } from '../models/FoodDonation.js'
 import { Exchange } from '../models/Exchange.js'
 import { Notification } from '../models/Notification.js'
 import { autoCancelExpiredDonationsAndExchanges } from '../utils/expiryManager.js'
+import { createStageVerificationPayload, sanitizeExchangeCodes } from '../utils/handoverVerification.js'
 
 // Helper for non-blocking notifications
 const safeCreateNotification = async (payload) => {
@@ -987,31 +988,31 @@ export const getAdminDeliveries = asyncHandler(async (req, res) => {
       deliveryType: ex.deliveryType,
       donor: {
         name: ex.donor?.fullName || 'Food Donor',
-        phone: ex.donor?.phone || '+91 98200 44321',
+        phone: ex.donor?.phone || '',
         area: donorArea,
-        coords: ex.pickupCoords?.lat != null ? ex.pickupCoords : { lat: 21.2273925, lng: 81.6357026 },
+        coords: ex.pickupCoords?.lat != null && ex.pickupCoords?.lng != null ? ex.pickupCoords : null,
       },
       receiver: {
         name: ex.receiver?.organizationName || ex.receiver?.fullName || 'Receiver Community',
-        phone: ex.receiver?.phone || '+91 98201 12345',
+        phone: ex.receiver?.phone || '',
         area: receiverArea,
-        coords: ex.dropoffCoords?.lat != null ? ex.dropoffCoords : { lat: 21.2217551, lng: 81.640496 },
+        coords: ex.dropoffCoords?.lat != null && ex.dropoffCoords?.lng != null ? ex.dropoffCoords : null,
       },
       volunteer: ex.volunteer
         ? {
             name: ex.volunteer.fullName || 'Courier',
-            phone: ex.volunteer.phone || '+91 98112 55678',
-            vehicle: ex.volunteerInfo?.transportType || 'Bike',
+            phone: ex.volunteer.phone || '',
+            vehicle: ex.volunteerInfo?.transportType || 'motorcycle',
             avatar: (ex.volunteer.fullName || 'V').slice(0, 2).toUpperCase(),
-            coords: ex.volunteerCoords?.lat != null ? ex.volunteerCoords : { lat: 21.2245, lng: 81.638 },
+            coords: ex.volunteerCoords?.lat != null && ex.volunteerCoords?.lng != null ? ex.volunteerCoords : null,
           }
         : null,
-      distanceEta: ex.distance ? `${ex.distance} • ${ex.eta || '20 mins'}` : `${ex.eta || '15 mins'}`,
+      distanceEta: ex.distance ? `${ex.distance} • ${ex.eta || 'Calculating...'}` : ex.eta || 'Calculating...',
       deliveryStage,
       stageColor,
       foodItem: `${foodQty} ${foodTitle}`,
-      pickupCode: ex.pickupCode || '4921',
-      deliveryCode: ex.deliveryCode || '8834',
+      pickupVerified: Boolean(ex.verification?.pickup?.verified || ex.pickedUpAt),
+      deliveryVerified: Boolean(ex.verification?.delivery?.verified || ex.handoverConfirmed),
       createdAt: ex.createdAt,
     }
   })
@@ -1070,7 +1071,7 @@ export const assignVolunteerToDelivery = asyncHandler(async (req, res) => {
   if (!volunteerId) throw new ApiError(400, 'volunteerId is required.')
 
   let [exchange, volunteerUser, volunteerProfile] = await Promise.all([
-    Exchange.findById(id),
+    Exchange.findById(id).populate('donation', 'expiresAt bestBefore'),
     User.findById(volunteerId),
     VolunteerProfile.findOne({ user: volunteerId }),
   ])
@@ -1083,9 +1084,16 @@ export const assignVolunteerToDelivery = asyncHandler(async (req, res) => {
   }
 
   if (!exchange) throw new ApiError(404, 'Exchange delivery not found.')
+  if (exchange.deliveryType === 'direct_pickup') {
+    throw new ApiError(400, 'Cannot assign a volunteer to a direct self-pickup exchange.')
+  }
   if (!volunteerUser) throw new ApiError(404, 'Volunteer courier not found.')
 
-  const randomDeliveryCode = Math.floor(1000 + Math.random() * 9000).toString()
+  const pickupStage = createStageVerificationPayload({
+    exchangeId: exchange._id,
+    stage: 'pickup',
+    expiresAt: exchange.donation?.expiresAt || exchange.donation?.bestBefore || null,
+  })
 
   exchange.volunteer = volunteerUser._id
   exchange.volunteerInfo = {
@@ -1093,11 +1101,23 @@ export const assignVolunteerToDelivery = asyncHandler(async (req, res) => {
     phone: volunteerUser.phone,
     rating: volunteerProfile?.rating || 5.0,
     transportType: volunteerProfile?.transportType || 'bicycle',
+    vehicleNumber: volunteerProfile?.vehicleNumber || '',
     deliveriesCompleted: volunteerProfile?.totalDeliveriesCompleted || 0,
   }
   exchange.volunteerStatus = 'assigned'
   exchange.status = 'volunteer_assigned'
-  exchange.deliveryCode = randomDeliveryCode
+  exchange.stage = 2
+  exchange.pickupCode = null
+  if (!exchange.verification) exchange.verification = {}
+  exchange.verification.pickup = pickupStage.subdoc
+
+  if (volunteerProfile?.lat != null && volunteerProfile?.lng != null) {
+    exchange.volunteerCoords = {
+      lat: Number(volunteerProfile.lat),
+      lng: Number(volunteerProfile.lng),
+      updatedAt: new Date(),
+    }
+  }
 
   exchange.timeline.push({
     step: 'volunteer_assigned',
@@ -1113,13 +1133,17 @@ export const assignVolunteerToDelivery = asyncHandler(async (req, res) => {
   safeCreateNotification({
     user: volunteerUser._id,
     title: 'Dispatch Assignment',
-    message: `You have been assigned to courier rescue ${exchange.orderNo || 'order'}.`,
+    message: `You have been assigned to courier rescue ${exchange.orderNo || 'order'}. View your Pickup Verification Code in Deliveries.`,
     type: 'assignment',
     link: '/volunteer/deliveries',
   })
 
   return res.status(200).json(
-    new ApiResponse(200, { exchange }, `Assigned ${volunteerUser.fullName} to delivery.`)
+    new ApiResponse(
+      200,
+      { exchange: sanitizeExchangeCodes(exchange.toObject()) },
+      `Assigned ${volunteerUser.fullName} to delivery.`
+    )
   )
 })
 

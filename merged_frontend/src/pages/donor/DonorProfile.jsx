@@ -48,6 +48,7 @@ export default function DonorProfile() {
   const [organizationName, setOrganizationName] = useState('')
   const [pickupAddress, setPickupAddress] = useState('')
   const [coords, setCoords] = useState({ lat: null, lng: null })
+  const [pinConfirmed, setPinConfirmed] = useState(false)
   const [about, setAbout] = useState('')
   const [savedProfile, setSavedProfile] = useState({
     fullName: '',
@@ -57,6 +58,7 @@ export default function DonorProfile() {
     about: '',
     lat: null,
     lng: null,
+    pinConfirmed: false,
   })
   const [pendingPhotoFile, setPendingPhotoFile] = useState(null)
 
@@ -89,16 +91,16 @@ export default function DonorProfile() {
         if (isMounted && res.data) {
           const u = res.data.user || user
           const p = res.data.profile || {}
-          const loadedFullName = u?.fullName || 'Maria Chen'
-          const loadedEmail = u?.email || 'maria.chen@email.com'
-          const loadedPhone = u?.phone || '+1 (415) 555-0192'
-          const loadedOrg = p?.organizationName || 'Green Community Collective'
-          const loadedAddress = p?.pickupAddress || '742 Evergreen Terrace, San Francisco, CA 94102'
-          const loadedAbout = p?.about ||
-            'Home cook and community volunteer. I love sharing surplus food from my weekend cooking sessions and garden harvest with neighbors in need.'
+          const loadedFullName = u?.fullName || ''
+          const loadedEmail = u?.email || ''
+          const loadedPhone = u?.phone || ''
+          const loadedOrg = p?.organizationName || ''
+          const loadedAddress = p?.pickupAddress || u?.city || ''
+          const loadedAbout = p?.about || ''
 
           const loadedLat = p?.lat ?? null
           const loadedLng = p?.lng ?? null
+          const loadedConfirmed = Boolean(p?.locationConfirmed || (loadedLat != null && loadedLng != null))
 
           setFullName(loadedFullName)
           setEmail(loadedEmail)
@@ -106,6 +108,7 @@ export default function DonorProfile() {
           setOrganizationName(loadedOrg)
           setPickupAddress(loadedAddress)
           setCoords({ lat: loadedLat, lng: loadedLng })
+          setPinConfirmed(loadedConfirmed)
           setAbout(loadedAbout)
           setSavedProfile({
             fullName: loadedFullName,
@@ -115,6 +118,7 @@ export default function DonorProfile() {
             about: loadedAbout,
             lat: loadedLat,
             lng: loadedLng,
+            pinConfirmed: loadedConfirmed,
           })
         }
       } catch (err) {
@@ -287,6 +291,7 @@ export default function DonorProfile() {
     setOrganizationName(savedProfile.organizationName)
     setPickupAddress(savedProfile.pickupAddress)
     setCoords({ lat: savedProfile.lat, lng: savedProfile.lng })
+    setPinConfirmed(Boolean(savedProfile.pinConfirmed))
     setAbout(savedProfile.about)
     setErrorMsg('')
     setIsEditing(false)
@@ -318,34 +323,53 @@ export default function DonorProfile() {
         }
       }
 
-      // 2. Save profile information with GPS coordinates
+      // 2. Save profile information with validated GPS coordinates
       let finalCoords = coords
-      if ((finalCoords.lat == null || finalCoords.lng == null) && pickupAddress.trim()) {
-        const geo = await geocodeAddress(pickupAddress.trim())
+      let finalConfirmed = pinConfirmed
+      const cleanAddr = pickupAddress.trim()
+      const addrChanged = cleanAddr.toLowerCase() !== (savedProfile.pickupAddress || '').trim().toLowerCase()
+
+      if ((finalCoords.lat == null || finalCoords.lng == null) && cleanAddr) {
+        const geo = await geocodeAddress(cleanAddr)
         if (geo?.lat != null && geo?.lng != null) {
           finalCoords = { lat: geo.lat, lng: geo.lng }
           setCoords(finalCoords)
+        } else if (addrChanged) {
+          setErrorMsg(
+            'Could not find map coordinates for that pickup address. Please select a suggested address or use Confirm Location Pin on the map.'
+          )
+          setSaving(false)
+          return
         }
       }
 
-      await donorService.updateProfile({
+      const saveRes = await donorService.updateProfile({
         fullName,
         phone,
         organizationName,
-        pickupAddress,
+        pickupAddress: cleanAddr,
         about,
         lat: finalCoords.lat,
         lng: finalCoords.lng,
+        pinConfirmed: Boolean(finalConfirmed),
       })
+
+      const updatedP = saveRes?.data?.profile
+      const savedLat = updatedP?.lat ?? finalCoords.lat
+      const savedLng = updatedP?.lng ?? finalCoords.lng
+      const savedConf = Boolean(updatedP?.locationConfirmed ?? finalConfirmed)
+      setCoords({ lat: savedLat, lng: savedLng })
+      setPinConfirmed(savedConf)
 
       setSavedProfile({
         fullName,
         phone,
         organizationName,
-        pickupAddress,
-        about,
-        lat: finalCoords.lat,
-        lng: finalCoords.lng,
+        pickupAddress: updatedP?.pickupAddress || cleanAddr,
+        about: updatedP?.about ?? about,
+        lat: savedLat,
+        lng: savedLng,
+        pinConfirmed: savedConf,
       })
 
       setSuccessMsg('Profile updated successfully!')
@@ -569,14 +593,17 @@ export default function DonorProfile() {
                   setPickupAddress(addr)
                   if (addr !== pickupAddress) {
                     setCoords({ lat: null, lng: null })
+                    setPinConfirmed(false)
                   }
                 }}
                 onSelectLocation={(loc) => {
                   setPickupAddress(loc.address)
                   if (loc.lat != null && loc.lng != null) {
                     setCoords({ lat: loc.lat, lng: loc.lng })
+                    setPinConfirmed(true)
                   } else {
                     setCoords({ lat: null, lng: null })
+                    setPinConfirmed(false)
                   }
                 }}
                 disabled={!isEditing}

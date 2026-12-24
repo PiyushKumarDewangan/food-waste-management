@@ -44,7 +44,7 @@ async function request(path, { method = 'GET', body, headers, isFormData = false
   let data = null
   try {
     data = await response.json()
-  } catch (err) {
+  } catch {
     // No JSON body — fine for some responses (e.g. 204s).
   }
 
@@ -59,6 +59,7 @@ async function request(path, { method = 'GET', body, headers, isFormData = false
     const error = new Error(message)
     error.statusCode = response.status
     error.errors = data?.errors || []
+    error.data = data?.data ?? null
     throw error
   }
 

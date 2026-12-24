@@ -52,7 +52,7 @@ router.patch('/orders/:id/received', authorize('receiver'), markOrderReceived)
 router.post('/orders/:id/rating', authorize('receiver'), rateOrder)
 router.post('/orders/:id/issue', authorize('receiver'), reportOrderIssue)
 // Status update endpoint (allow courier, donor, or admin/receiver to advance orders for testing)
-router.patch('/orders/:id/status', updateOrderStatus)
+router.patch('/orders/:id/status', authorize('receiver', 'donor', 'volunteer', 'admin'), updateOrderStatus)
 
 // 5. History, Impact & Receipt
 router.get('/history', authorize('receiver'), getReceiverHistory)

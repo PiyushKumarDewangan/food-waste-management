@@ -1,22 +1,21 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Building2, MapPin, Clock } from 'lucide-react'
 import Input from '../ui/Input.jsx'
 import Checkbox from '../ui/Checkbox.jsx'
 import Button from '../ui/Button.jsx'
 import { useRegistration } from '../../context/RegistrationContext.jsx'
-import { useAuth } from '../../context/AuthContext.jsx'
 import { DONOR_ACCOUNT_TYPES } from '../../utils/constants'
 import { validateRequired, validateChecked, runValidators } from '../../utils/validation'
 import authService from '../../services/authService'
 
 export default function DonorDetailsForm() {
   const navigate = useNavigate()
-  const { setSession } = useAuth()
-  const { data, updateFields, markStepComplete, setSubmissionResult } = useRegistration()
+  const { data, updateFields, markStepComplete, clearDraftCredentials, setSubmissionResult } = useRegistration()
   const [errors, setErrors] = useState({})
   const [loading, setLoading] = useState(false)
   const [formError, setFormError] = useState('')
+  const submittingRef = useRef(false)
 
   const isOrg = data.donorType === 'business'
 
@@ -42,9 +41,11 @@ export default function DonorDetailsForm() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (submittingRef.current || loading) return
     setFormError('')
     if (!validate()) return
 
+    submittingRef.current = true
     setLoading(true)
     try {
       const payload = {
@@ -54,6 +55,7 @@ export default function DonorDetailsForm() {
         password: data.password,
         city: data.city,
         role: 'donor',
+        emailVerificationToken: data.emailVerificationToken,
         donorType: data.donorType,
         organizationName: data.organizationName,
         pickupAddress: data.pickupAddress,
@@ -61,26 +63,22 @@ export default function DonorDetailsForm() {
         foodSafetyAccepted: data.foodSafetyAccepted,
       }
       const result = await authService.registerDonor(payload)
-      setSubmissionResult(result)
-      // Donors are auto-verified on signup, so the backend returns a real
-      // access token + user immediately — log them in right away rather
-      // than making them visit /login separately.
-      if (result?.data?.accessToken) {
-        setSession(result.data.user, result.data.accessToken)
-      }
+      setSubmissionResult({ ...(result || {}), role: 'donor' })
+      clearDraftCredentials()
       markStepComplete('details')
-      navigate('/register/complete')
+      navigate('/register/complete', { replace: true })
     } catch (err) {
       setFormError(err.message || 'Something went wrong submitting your registration.')
     } finally {
+      submittingRef.current = false
       setLoading(false)
     }
   }
 
-  const handleBack = () => navigate('/register/role')
+  const handleBack = () => navigate('/register/role', { replace: true })
 
   return (
-    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-8 py-9">
+    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-5 sm:px-8 py-7 sm:py-9">
       <h1 className="text-xl font-bold text-ink">Donor Details</h1>
       <p className="text-sm text-gray-500 mt-1 mb-6">Help us set up your profile correctly.</p>
 

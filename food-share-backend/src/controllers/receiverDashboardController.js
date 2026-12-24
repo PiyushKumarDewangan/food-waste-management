@@ -17,7 +17,13 @@ import {
   calculateRoadDistanceKm,
   geocodeAddress,
   ensureAccurateProfileCoords,
+  resolveProfileLocationUpdate,
+  validateLatLng,
 } from '../utils/googleMapsService.js'
+import {
+  extractAuthorizedStageCode,
+  sanitizeExchangeCodes,
+} from '../utils/handoverVerification.js'
 
 function getExchangeQuantitySummary(ex) {
   if (!ex) return { isBasket: false, totalUnits: 1, unit: 'Servings', title: 'Food Donation' }
@@ -158,11 +164,13 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
   const inProgressStatuses = [
     'accepted',
     'ready_for_pickup',
+    'awaiting_donor_pickup',
     'searching_for_volunteer',
     'volunteer_assigned',
     'picked_up_by_volunteer',
     'picked_up',
     'out_for_delivery',
+    'awaiting_receiver_delivery',
     'in_transit',
   ]
 
@@ -185,14 +193,15 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
     status: { $in: inProgressStatuses },
   })
 
-  // Active Delivery Tracking Card (find the top in_transit or picked_up delivery)
+  // Active Delivery Tracking Card (find the top active exchange)
   let activeDelivery = await Exchange.findOne({
     receiver: userId,
     status: { $in: inProgressStatuses },
   })
+    .select('+verification.delivery.codeEncrypted +pickupCode +deliveryCode')
     .populate('donation')
     .populate('items.donation')
-    .populate('donor', 'fullName city')
+    .populate('donor', 'fullName city phone organizationName')
     .populate('volunteer', 'fullName phone')
     .sort({ updatedAt: -1 })
 
@@ -292,39 +301,55 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
     }
   })
 
-  // Determine receiver-visible code:
-  // - Direct pickup: receiver NEVER sees code in advance (receiver asks donor for code).
-  // - Volunteer delivery: receiver sees deliveryCode ONLY after volunteer has picked up food.
-  const isVolunteerInTransit =
-    activeDelivery &&
-    activeDelivery.deliveryType === 'volunteer_delivery' &&
-    ['picked_up_by_volunteer', 'picked_up', 'out_for_delivery', 'in_transit'].includes(activeDelivery.status)
-
-  const receiverVisibleCode = isVolunteerInTransit ? activeDelivery.deliveryCode : null
+  // Receiver ALWAYS holds only their own Stage 2 / Direct-Pickup handover verification code
+  // while active. Stage 1 volunteer pickup codes are never exposed to the receiver.
+  const receiverVisibleCode = activeDelivery
+    ? extractAuthorizedStageCode(activeDelivery, 'delivery')
+    : null
 
   let formattedActiveDelivery = null
   if (activeDelivery) {
     let activeChanged = false
-    const isPrePickup = ['accepted', 'ready_for_pickup', 'searching_for_volunteer', 'volunteer_assigned'].includes(activeDelivery.status)
+    const isPrePickup = [
+      'accepted',
+      'ready_for_pickup',
+      'awaiting_donor_pickup',
+      'searching_for_volunteer',
+      'volunteer_assigned',
+    ].includes(activeDelivery.status)
 
-    if (isPrePickup && activeDelivery.donor) {
+    let donorTrustPin = false
+    if (activeDelivery.donor) {
       const dProf = await DonorProfile.findOne({ user: activeDelivery.donor._id || activeDelivery.donor }).lean()
-      if (dProf?.pickupAddress && dProf.pickupAddress.trim() !== (activeDelivery.pickupAddress || '').trim()) {
+      donorTrustPin = Boolean(dProf?.locationConfirmed)
+      const dValid = validateLatLng(dProf?.lat, dProf?.lng)
+      if (isPrePickup && dProf?.pickupAddress && dProf.pickupAddress.trim() !== (activeDelivery.pickupAddress || '').trim()) {
         activeDelivery.pickupAddress = dProf.pickupAddress.trim()
-        if (dProf.lat != null && dProf.lng != null) {
-          activeDelivery.pickupCoords = { lat: Number(dProf.lat), lng: Number(dProf.lng) }
+        if (dValid) {
+          activeDelivery.pickupCoords = { lat: dValid.lat, lng: dValid.lng }
+        } else {
+          activeDelivery.pickupCoords = { lat: null, lng: null }
         }
         activeChanged = true
       }
     }
 
-    let finalPickupCoords = activeDelivery.pickupCoords?.lat != null
+    const activePickupValid = validateLatLng(activeDelivery.pickupCoords?.lat, activeDelivery.pickupCoords?.lng)
+    const donValid = validateLatLng(activeDelivery.donation?.lat, activeDelivery.donation?.lng)
+    let finalPickupCoords = activePickupValid
       ? activeDelivery.pickupCoords
-      : (activeDelivery.donation?.lat != null ? { lat: activeDelivery.donation.lat, lng: activeDelivery.donation.lng } : null)
+      : donValid
+      ? { lat: donValid.lat, lng: donValid.lng }
+      : null
 
     if (activeDelivery.pickupAddress) {
-      const verifiedP = await ensureAccurateProfileCoords(activeDelivery.pickupAddress, finalPickupCoords?.lat, finalPickupCoords?.lng)
-      if (verifiedP && (verifiedP.updated || finalPickupCoords?.lat == null)) {
+      const verifiedP = await ensureAccurateProfileCoords(
+        activeDelivery.pickupAddress,
+        finalPickupCoords?.lat,
+        finalPickupCoords?.lng,
+        { trustPinnedCoords: donorTrustPin }
+      )
+      if (verifiedP && (verifiedP.updated || !validateLatLng(finalPickupCoords?.lat, finalPickupCoords?.lng))) {
         finalPickupCoords = { lat: verifiedP.lat, lng: verifiedP.lng }
         activeDelivery.pickupCoords = finalPickupCoords
         activeChanged = true
@@ -339,46 +364,64 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
         ? profile.organizationAddress.trim()
         : null)
 
-    let finalDropoffCoords = activeDelivery.dropoffCoords?.lat != null ? activeDelivery.dropoffCoords : null
+    const profValidCoords = validateLatLng(profile.lat, profile.lng)
+    let finalDropoffCoords = validateLatLng(activeDelivery.dropoffCoords?.lat, activeDelivery.dropoffCoords?.lng)
+      ? activeDelivery.dropoffCoords
+      : null
     if (realReceiverDropoff && realReceiverDropoff !== (activeDelivery.dropoffAddress || '').trim()) {
       activeDelivery.dropoffAddress = realReceiverDropoff
-      if (profile.lat != null && profile.lng != null) {
-        finalDropoffCoords = { lat: Number(profile.lat), lng: Number(profile.lng) }
+      if (profValidCoords) {
+        finalDropoffCoords = { lat: profValidCoords.lat, lng: profValidCoords.lng }
         activeDelivery.dropoffCoords = finalDropoffCoords
+      } else {
+        finalDropoffCoords = null
+        activeDelivery.dropoffCoords = { lat: null, lng: null }
       }
       activeChanged = true
-    } else if ((!finalDropoffCoords || finalDropoffCoords.lat == null) && profile.lat != null && profile.lng != null) {
-      finalDropoffCoords = { lat: Number(profile.lat), lng: Number(profile.lng) }
+    } else if (!finalDropoffCoords && profValidCoords) {
+      finalDropoffCoords = { lat: profValidCoords.lat, lng: profValidCoords.lng }
       activeDelivery.dropoffCoords = finalDropoffCoords
       activeChanged = true
     }
 
     if (activeDelivery.dropoffAddress) {
-      const verifiedD = await ensureAccurateProfileCoords(activeDelivery.dropoffAddress, finalDropoffCoords?.lat, finalDropoffCoords?.lng)
-      if (verifiedD && (verifiedD.updated || finalDropoffCoords?.lat == null)) {
+      const verifiedD = await ensureAccurateProfileCoords(
+        activeDelivery.dropoffAddress,
+        finalDropoffCoords?.lat,
+        finalDropoffCoords?.lng,
+        { trustPinnedCoords: Boolean(profile.locationConfirmed) }
+      )
+      if (verifiedD && (verifiedD.updated || !validateLatLng(finalDropoffCoords?.lat, finalDropoffCoords?.lng))) {
         finalDropoffCoords = { lat: verifiedD.lat, lng: verifiedD.lng }
         activeDelivery.dropoffCoords = finalDropoffCoords
         activeChanged = true
       }
     }
 
-    let finalVolunteerCoords = activeDelivery.volunteerCoords?.lat != null ? activeDelivery.volunteerCoords : null
+    let finalVolunteerCoords = validateLatLng(activeDelivery.volunteerCoords?.lat, activeDelivery.volunteerCoords?.lng)
+      ? activeDelivery.volunteerCoords
+      : null
     let volunteerBaseCoords = null
     let volunteerBaseAddress = ''
+    let courierTransport = activeDelivery.volunteerInfo?.transportType || ''
 
     if (activeDelivery.volunteer) {
       const volProf = await VolunteerProfile.findOne({ user: activeDelivery.volunteer._id || activeDelivery.volunteer }).lean()
       if (volProf) {
+        courierTransport = volProf.transportType || courierTransport
         volunteerBaseAddress = volProf.operatingNeighborhood || ''
+        const volValidCoords = validateLatLng(volProf.lat, volProf.lng)
         if (volunteerBaseAddress) {
-          const verifiedVol = await ensureAccurateProfileCoords(volunteerBaseAddress, volProf.lat, volProf.lng)
+          const verifiedVol = await ensureAccurateProfileCoords(volunteerBaseAddress, volProf.lat, volProf.lng, {
+            trustPinnedCoords: Boolean(volProf.locationConfirmed),
+          })
           if (verifiedVol) {
             volunteerBaseCoords = { lat: verifiedVol.lat, lng: verifiedVol.lng }
           }
-        } else if (volProf.lat != null && volProf.lng != null) {
-          volunteerBaseCoords = { lat: Number(volProf.lat), lng: Number(volProf.lng) }
+        } else if (volValidCoords) {
+          volunteerBaseCoords = { lat: volValidCoords.lat, lng: volValidCoords.lng }
         }
-        if (volunteerBaseCoords && (!finalVolunteerCoords || finalVolunteerCoords.lat == null)) {
+        if (volunteerBaseCoords && !finalVolunteerCoords) {
           finalVolunteerCoords = { ...volunteerBaseCoords, updatedAt: new Date() }
           activeDelivery.volunteerCoords = finalVolunteerCoords
           activeChanged = true
@@ -396,24 +439,32 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
     formattedActiveDelivery = {
       _id: activeDelivery._id,
       orderNo: activeDelivery.orderNo || `FD-${activeDelivery._id.toString().slice(-8).toUpperCase()}`,
-      donorName: activeDelivery.donation?.donorOrganization || activeDelivery.donor?.fullName || 'Spice Garden',
-      donorPhone: activeDelivery.donation?.donorPhone || activeDelivery.donor?.phone || '+91 98200 44321',
-      courierPhone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '+91 98200 44321',
+      donorName:
+        activeDelivery.donation?.donorOrganization ||
+        activeDelivery.donor?.organizationName ||
+        activeDelivery.donor?.fullName ||
+        'Local Donor',
+      donorPhone: activeDelivery.donation?.donorPhone || activeDelivery.donor?.phone || '',
+      courierPhone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '',
       receiverOrg: profile.organizationName || req.user.fullName || 'Receiver Organization',
       deliveryType: activeDelivery.deliveryType || 'volunteer_delivery',
       isDirectPickup: activeDelivery.deliveryType === 'direct_pickup',
       deliveryCode: receiverVisibleCode,
       handoverCode: receiverVisibleCode,
+      verificationStatus: {
+        pickupVerified: Boolean(activeDelivery.verification?.pickup?.verified),
+        deliveryVerified: Boolean(activeDelivery.verification?.delivery?.verified),
+      },
       status: activeDelivery.status,
       volunteerStatus: activeDelivery.volunteerStatus,
       stage: activeDelivery.stage || (activeDelivery.status === 'in_transit' ? 4 : 3),
       courier: (activeDelivery.volunteer || activeDelivery.volunteerInfo?.name)
         ? {
             name: activeDelivery.volunteerInfo?.name || activeDelivery.volunteer?.fullName || 'Assigned Courier',
-            transport: activeDelivery.volunteerInfo?.transportType || 'Volunteer Courier',
-            eta: activeDelivery.eta || '~15 minutes',
-            rating: activeDelivery.volunteerInfo?.rating || 5.0,
-            phone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '+91 98200 44321',
+            transport: courierTransport || 'car',
+            eta: activeDelivery.eta || '',
+            rating: typeof activeDelivery.volunteerInfo?.rating === 'number' ? activeDelivery.volunteerInfo.rating : 0,
+            phone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '',
             avatar: activeDelivery.volunteerInfo?.avatar || '',
           }
         : null,
@@ -932,11 +983,13 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
   const inProgressStatuses = [
     'accepted',
     'ready_for_pickup',
+    'awaiting_donor_pickup',
     'searching_for_volunteer',
     'volunteer_assigned',
     'picked_up_by_volunteer',
     'picked_up',
     'out_for_delivery',
+    'awaiting_receiver_delivery',
     'in_transit',
   ]
 
@@ -953,10 +1006,11 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
     receiver: userId,
     status: statusFilter,
   })
+    .select('+verification.delivery.codeEncrypted +pickupCode +deliveryCode')
     .populate('donation')
     .populate('items.donation')
     .populate('request', 'requestedQuantity requestedUnit')
-    .populate('donor', 'fullName city')
+    .populate('donor', 'fullName city phone organizationName')
     .populate('volunteer')
     .sort({ updatedAt: -1 })
 
@@ -995,25 +1049,41 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
       const isVolunteerCourier = ex.deliveryType === 'volunteer_delivery'
 
       let changed = false
-      const isPrePickupActive = ['accepted', 'ready_for_pickup', 'searching_for_volunteer', 'volunteer_assigned'].includes(ex.status)
+      const isPrePickupActive = [
+        'accepted',
+        'ready_for_pickup',
+        'awaiting_donor_pickup',
+        'searching_for_volunteer',
+        'volunteer_assigned',
+      ].includes(ex.status)
       const isAnyActive = !['completed', 'delivered', 'cancelled'].includes(ex.status)
 
-      if (isPrePickupActive && ex.donor) {
-        const dKey = (ex.donor._id || ex.donor).toString()
-        const dProf = donorProfileMap.get(dKey)
-        if (dProf?.pickupAddress && dProf.pickupAddress.trim() !== (ex.pickupAddress || '').trim()) {
-          ex.pickupAddress = dProf.pickupAddress.trim()
-          if (dProf.lat != null && dProf.lng != null) {
-            ex.pickupCoords = { lat: Number(dProf.lat), lng: Number(dProf.lng) }
-          } else {
-            ex.pickupCoords = { lat: null, lng: null }
-          }
-          changed = true
+      const dKey = ex.donor ? (ex.donor._id || ex.donor).toString() : null
+      const dProf = dKey ? donorProfileMap.get(dKey) : null
+      const donorTrustPin = Boolean(dProf?.locationConfirmed)
+      const receiverTrustPin = Boolean(recProfile?.locationConfirmed)
+
+      const dValidCoords = validateLatLng(dProf?.lat, dProf?.lng)
+      if (isPrePickupActive && dProf?.pickupAddress && dProf.pickupAddress.trim() !== (ex.pickupAddress || '').trim()) {
+        ex.pickupAddress = dProf.pickupAddress.trim()
+        if (dValidCoords) {
+          ex.pickupCoords = { lat: dValidCoords.lat, lng: dValidCoords.lng }
+        } else {
+          ex.pickupCoords = { lat: null, lng: null }
         }
+        changed = true
       }
 
-      let finalPickupCoords = ex.pickupCoords?.lat != null ? ex.pickupCoords : (ex.donation?.lat ? { lat: ex.donation.lat, lng: ex.donation.lng } : null)
-      let finalDropoffCoords = ex.dropoffCoords?.lat != null ? ex.dropoffCoords : null
+      const exPickupValid = validateLatLng(ex.pickupCoords?.lat, ex.pickupCoords?.lng)
+      const exDonValid = validateLatLng(ex.donation?.lat, ex.donation?.lng)
+      let finalPickupCoords = exPickupValid
+        ? ex.pickupCoords
+        : exDonValid
+        ? { lat: exDonValid.lat, lng: exDonValid.lng }
+        : null
+      let finalDropoffCoords = validateLatLng(ex.dropoffCoords?.lat, ex.dropoffCoords?.lng)
+        ? ex.dropoffCoords
+        : null
 
       if (isAnyActive && recProfile) {
         const realReceiverAddr =
@@ -1024,55 +1094,66 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
             ? recProfile.organizationAddress.trim()
             : null)
 
+        const recValidCoords = validateLatLng(recProfile.lat, recProfile.lng)
         if (realReceiverAddr && realReceiverAddr !== (ex.dropoffAddress || '').trim()) {
           ex.dropoffAddress = realReceiverAddr
-          if (recProfile.lat != null && recProfile.lng != null) {
-            finalDropoffCoords = { lat: Number(recProfile.lat), lng: Number(recProfile.lng) }
+          if (recValidCoords) {
+            finalDropoffCoords = { lat: recValidCoords.lat, lng: recValidCoords.lng }
             ex.dropoffCoords = finalDropoffCoords
           } else {
             finalDropoffCoords = null
             ex.dropoffCoords = { lat: null, lng: null }
           }
           changed = true
-        } else if ((!finalDropoffCoords || finalDropoffCoords.lat == null) && recProfile.lat != null && recProfile.lng != null) {
-          finalDropoffCoords = { lat: Number(recProfile.lat), lng: Number(recProfile.lng) }
+        } else if (!finalDropoffCoords && recValidCoords) {
+          finalDropoffCoords = { lat: recValidCoords.lat, lng: recValidCoords.lng }
           ex.dropoffCoords = finalDropoffCoords
           changed = true
         }
       }
 
-      if (ex.pickupAddress && (isAnyActive || !finalPickupCoords || finalPickupCoords.lat == null)) {
-        const verifiedP = await ensureAccurateProfileCoords(ex.pickupAddress, finalPickupCoords?.lat, finalPickupCoords?.lng)
-        if (verifiedP && (verifiedP.updated || !finalPickupCoords || finalPickupCoords.lat == null)) {
+      if (ex.pickupAddress && (isAnyActive || !finalPickupCoords)) {
+        const verifiedP = await ensureAccurateProfileCoords(ex.pickupAddress, finalPickupCoords?.lat, finalPickupCoords?.lng, {
+          trustPinnedCoords: donorTrustPin,
+        })
+        if (verifiedP && (verifiedP.updated || !finalPickupCoords)) {
           finalPickupCoords = { lat: verifiedP.lat, lng: verifiedP.lng }
           ex.pickupCoords = finalPickupCoords
           changed = true
         }
       }
 
-      if (ex.dropoffAddress && (isAnyActive || !finalDropoffCoords || finalDropoffCoords.lat == null)) {
-        const verifiedD = await ensureAccurateProfileCoords(ex.dropoffAddress, finalDropoffCoords?.lat, finalDropoffCoords?.lng)
-        if (verifiedD && (verifiedD.updated || !finalDropoffCoords || finalDropoffCoords.lat == null)) {
+      if (ex.dropoffAddress && (isAnyActive || !finalDropoffCoords)) {
+        const verifiedD = await ensureAccurateProfileCoords(ex.dropoffAddress, finalDropoffCoords?.lat, finalDropoffCoords?.lng, {
+          trustPinnedCoords: receiverTrustPin,
+        })
+        if (verifiedD && (verifiedD.updated || !finalDropoffCoords)) {
           finalDropoffCoords = { lat: verifiedD.lat, lng: verifiedD.lng }
           ex.dropoffCoords = finalDropoffCoords
           changed = true
         }
       }
 
-      let finalVolunteerCoords = ex.volunteerCoords?.lat != null ? ex.volunteerCoords : null
+      let finalVolunteerCoords = validateLatLng(ex.volunteerCoords?.lat, ex.volunteerCoords?.lng)
+        ? ex.volunteerCoords
+        : null
       let volunteerBaseCoords = null
       let volunteerBaseAddress = ''
+      let courierTransport = ex.volunteerInfo?.transportType || ''
 
       if (ex.volunteer) {
         const volKey = (ex.volunteer._id || ex.volunteer).toString()
         const volProf = volProfileMap.get(volKey)
         if (volProf) {
+          courierTransport = volProf.transportType || courierTransport
           volunteerBaseAddress = volProf.operatingNeighborhood || ''
+          const volValidCoords = validateLatLng(volProf.lat, volProf.lng)
           if (volunteerBaseAddress) {
             const verifiedVol = await ensureAccurateProfileCoords(
               volunteerBaseAddress,
               volProf.lat,
-              volProf.lng
+              volProf.lng,
+              { trustPinnedCoords: Boolean(volProf.locationConfirmed) }
             )
             if (verifiedVol) {
               volunteerBaseCoords = { lat: verifiedVol.lat, lng: verifiedVol.lng }
@@ -1083,15 +1164,16 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
                 ).catch(() => {})
               }
             }
-          } else if (volProf.lat != null && volProf.lng != null) {
-            volunteerBaseCoords = { lat: Number(volProf.lat), lng: Number(volProf.lng) }
+          } else if (volValidCoords) {
+            volunteerBaseCoords = { lat: volValidCoords.lat, lng: volValidCoords.lng }
           }
 
           if (volunteerBaseCoords) {
             const curVolLat = finalVolunteerCoords?.lat
             const curVolLng = finalVolunteerCoords?.lng
-            const missingVol = curVolLat == null || curVolLng == null
+            const missingVol = !validateLatLng(curVolLat, curVolLng)
             const isStaleNearSector4 =
+              !volProf.locationConfirmed &&
               ex.status === 'volunteer_assigned' &&
               !missingVol &&
               calculateDistanceKm(curVolLat, curVolLng, 21.1923, 81.3585) <= 0.8 &&
@@ -1115,17 +1197,12 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
       ? (ex.timeline || []).filter((t) => t.step === 'cancelled').pop()
       : null
 
-    // Determine receiver-visible code:
-    // Direct pickup: NEVER sent in advance. Only displayed if completed.
-    // Volunteer delivery: receiver sees deliveryCode once food is collected by courier.
-    let codeForReceiver = null
-    if (isDirect) {
-      codeForReceiver = ex.status === 'completed' ? ex.pickupCode : null
-    } else {
-      if (['picked_up_by_volunteer', 'picked_up', 'out_for_delivery', 'in_transit', 'completed'].includes(ex.status)) {
-        codeForReceiver = ex.deliveryCode
-      }
-    }
+    // Receiver sees ONLY their own handover verification code while active:
+    // - Direct pickup: Receiver shares this code with the Donor at pickup.
+    // - Volunteer delivery: Receiver shares this Stage 2 code ONLY with the Volunteer upon delivery.
+    const codeForReceiver = ['completed', 'delivered', 'cancelled'].includes(ex.status)
+      ? null
+      : extractAuthorizedStageCode(ex, 'delivery')
 
     const { isBasket, totalUnits: basketTotalUnits, unit: resolvedUnit, title: combinedTitle } =
       getExchangeQuantitySummary(ex)
@@ -1138,18 +1215,19 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
       unit: isBasket ? 'items' : resolvedUnit,
       items: ex.items || [],
       isBasket,
-      donor: ex.donation?.donorOrganization || ex.donor?.fullName || 'Local Donor',
+      donor: ex.donation?.donorOrganization || ex.donor?.organizationName || ex.donor?.fullName || 'Local Donor',
+      donorPhone: ex.donation?.donorPhone || ex.donor?.phone || '',
       deliveryType: ex.deliveryType,
       isDirectPickup: isDirect,
       isVolunteerCourier,
       courier: (ex.volunteer || ex.volunteerInfo?.name)
         ? {
             name: ex.volunteerInfo?.name || ex.volunteer?.fullName || 'Assigned Courier',
-            transport: ex.volunteerInfo?.transportType || 'Courier',
-            eta: ex.eta || '~15 minutes',
+            transport: courierTransport || 'car',
+            eta: ex.eta || '',
             rating: typeof ex.volunteerInfo?.rating === 'number' ? ex.volunteerInfo.rating : 0,
             deliveriesCompleted: ex.volunteerInfo?.deliveriesCompleted || 0,
-            phone: ex.courierPhone || ex.volunteerInfo?.phone || ex.volunteer?.phone || '+91 98200 44321',
+            phone: ex.courierPhone || ex.volunteerInfo?.phone || ex.volunteer?.phone || '',
             avatar: ex.volunteerInfo?.avatar || '',
           }
         : null,
@@ -1164,6 +1242,11 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
       pickupWindow: ex.pickupWindow || 'Standard Window',
       handoverCode: codeForReceiver,
       deliveryCode: codeForReceiver,
+      verificationStatus: {
+        pickupVerified: Boolean(ex.verification?.pickup?.verified),
+        deliveryVerified: Boolean(ex.verification?.delivery?.verified),
+        deliveryLockedUntil: ex.verification?.delivery?.lockedUntil || null,
+      },
       stage: ex.stage || (ex.status === 'in_transit' ? 4 : ex.status === 'completed' ? 5 : 3),
       status: ex.status,
       cancellationReason:
@@ -1197,135 +1280,45 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
   )
 })
 
-// 8b. POST /api/receiver/orders/:id/verify-pickup — receiver verifies pickup from donor in direct pickup flow
+// 8b. POST /api/receiver/orders/:id/verify-pickup — blocked bypass; Donor verifies Receiver code
 export const verifyDirectPickup = asyncHandler(async (req, res) => {
-  const { code } = req.body
-  const order = await Exchange.findOne({ _id: req.params.id, receiver: req.user._id }).populate('donation')
+  const order = await Exchange.findOne({ _id: req.params.id, receiver: req.user._id })
   if (!order) throw new ApiError(404, 'Order not found.')
 
   if (order.deliveryType !== 'direct_pickup') {
     throw new ApiError(400, 'This order is not a direct pickup.')
   }
 
-  if (order.status === 'completed') {
-    return res.status(200).json(new ApiResponse(200, { order }, 'Pickup has already been verified and completed.'))
+  if (order.status === 'completed' && order.handoverConfirmed) {
+    return res
+      .status(200)
+      .json(new ApiResponse(200, { order: sanitizeExchangeCodes(order.toObject()) }, 'Pickup has already been verified and completed.'))
   }
 
-  const cleanEntered = (code || '').toString().replace(/[^0-9]/g, '')
-  const cleanExpected = (order.pickupCode || '').toString().replace(/[^0-9]/g, '')
-
-  if (!cleanEntered || cleanEntered !== cleanExpected) {
-    throw new ApiError(400, 'Incorrect verification code. Please ask the donor for the correct code.')
-  }
-
-  // Verification successful!
-  order.status = 'completed'
-  order.stage = 5
-  order.handoverConfirmed = true
-  order.pickedUpAt = new Date()
-  order.deliveredAt = new Date()
-  order.pickedUpBy = req.user._id
-  order.deliveredBy = req.user._id
-
-  order.timeline.push({
-    step: 'completed',
-    title: 'Pickup Verified & Handover Completed',
-    time: new Date(),
-    actor: 'Receiver',
-    note: 'Receiver entered matching 4-digit pickup code from donor and confirmed safe collection.',
-  })
-
-  if (order.donation) {
-    const donationId = order.donation._id || order.donation
-    const fd = await FoodDonation.findById(donationId)
-    if (fd && (fd.quantity <= 0 || fd.servings <= 0)) {
-      fd.status = 'completed'
-      await fd.save()
-    }
-  }
-
-  await order.save()
-
-  // Update receiver metrics
-  await ReceiverProfile.findOneAndUpdate(
-    { user: req.user._id },
-    { $inc: { totalDonationsReceived: 1 } }
+  throw new ApiError(
+    400,
+    'Please show your verification code on this card to the Donor so the Donor can verify and complete the handover.'
   )
-
-  // Update donor metrics
-  await DonorProfile.findOneAndUpdate(
-    { user: order.donor },
-    { $inc: { totalMealsShared: order.donation?.quantity || 1 } }
-  )
-
-  // In-app notifications (safe, non-blocking)
-  await safeCreateNotification({
-    user: req.user._id,
-    title: 'Pickup Confirmed',
-    message: `You successfully verified pickup for ${order.donation?.title || 'Order #' + order.orderNo}.`,
-    type: 'order',
-    link: '/receiver/history',
-  })
-
-  // Notify donor (respects donor's exchangeCompleted preference)
-  await createDonorNotification(order.donor, {
-    title: 'Food Pickup Completed',
-    message: `The receiver entered your pickup code and completed collection of ${order.donation?.title || 'food donation'}. Handover complete!`,
-    category: 'exchangeCompleted',
-    type: 'exchange_completed',
-    link: '/donor/exchanges',
-    relatedId: order._id,
-  })
-
-  return res.status(200).json(new ApiResponse(200, { order }, 'Pickup verified successfully!'))
 })
 
-// 9. PATCH /api/receiver/orders/:id/received
+// 9. PATCH /api/receiver/orders/:id/received — requires prior cryptographic verification
 export const markOrderReceived = asyncHandler(async (req, res) => {
   const order = await Exchange.findOne({ _id: req.params.id, receiver: req.user._id }).populate('donation')
   if (!order) throw new ApiError(404, 'Order not found.')
 
-  order.status = 'completed'
-  order.stage = 5
-  order.handoverConfirmed = true
-  order.deliveredAt = new Date()
-  order.timeline.push({
-    step: 'completed',
-    title: 'Order Confirmed Received by Receiver',
-    time: new Date(),
-    actor: 'Receiver',
-    note: 'Receiver confirmed safe handover of food donation.',
-  })
-  await order.save()
-
-  // Update receiver profile metrics
-  await ReceiverProfile.findOneAndUpdate(
-    { user: req.user._id },
-    { $inc: { totalDonationsReceived: 1 } }
-  )
-
-  // In-app notification
-  await safeCreateNotification({
-    user: req.user._id,
-    title: 'Delivery Received',
-    message: `You confirmed receipt of ${order.donation?.title || 'Order #' + order.orderNo}. Thank you for rescuing food!`,
-    type: 'delivery',
-    link: '/receiver/history',
-  })
-
-  // Notify volunteer safely without blocking
-  if (order.volunteer) {
-    await safeCreateNotification({
-      user: order.volunteer,
-      title: 'Delivery Handover Confirmed',
-      message: `Receiver confirmed safe arrival of ${order.donation?.title || 'the order'}. Delivery run complete!`,
-      type: 'delivery',
-      link: '/volunteer/history',
-      relatedId: order._id,
-    })
+  const isVerified = Boolean(order.handoverConfirmed) || Boolean(order.verification?.delivery?.verified)
+  if (!isVerified && order.status !== 'completed') {
+    throw new ApiError(
+      400,
+      order.deliveryType === 'direct_pickup'
+        ? 'Direct pickup must be verified by the Donor using your verification code.'
+        : 'Delivery must be verified by the Volunteer using your delivery verification code.'
+    )
   }
 
-  return res.status(200).json(new ApiResponse(200, order, 'Order marked as received.'))
+  return res.status(200).json(
+    new ApiResponse(200, sanitizeExchangeCodes(order.toObject()), 'Order handover already verified and completed.')
+  )
 })
 
 // 10. POST /api/receiver/orders/:id/rating
@@ -1443,19 +1436,39 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
   const order = await Exchange.findById(req.params.id)
   if (!order) throw new ApiError(404, 'Order not found.')
 
-  if (stage) order.stage = Number(stage)
+  const isParticipant =
+    req.user.role === 'admin' ||
+    (order.donor && order.donor.equals(req.user._id)) ||
+    (order.receiver && order.receiver.equals(req.user._id)) ||
+    (order.volunteer && order.volunteer.equals(req.user._id))
+
+  if (!isParticipant) {
+    throw new ApiError(403, 'You are not authorized to update this order.')
+  }
+
+  if (
+    ['picked_up', 'picked_up_by_volunteer', 'completed', 'delivered'].includes(status) ||
+    Number(stage) >= 5
+  ) {
+    throw new ApiError(
+      400,
+      'Handover and completion transitions require code verification through the verification endpoints.'
+    )
+  }
+
+  if (stage && Number(stage) < 5) order.stage = Number(stage)
   if (status) order.status = status
 
   order.timeline.push({
     step: status || `stage_${stage}`,
     title: `Order advanced to stage ${stage || status}`,
     time: new Date(),
-    actor: 'System',
+    actor: req.user.role ? req.user.role.charAt(0).toUpperCase() + req.user.role.slice(1) : 'System',
     note: `Order status updated to ${status || 'stage ' + stage}`,
   })
 
   await order.save()
-  return res.status(200).json(new ApiResponse(200, order, 'Order status updated.'))
+  return res.status(200).json(new ApiResponse(200, sanitizeExchangeCodes(order.toObject()), 'Order status updated.'))
 })
 
 // 13. GET /api/receiver/history
@@ -1639,13 +1652,13 @@ export const getReceiverProfile = asyncHandler(async (req, res) => {
       user: userId,
       organizationName: req.user.fullName ? `${req.user.fullName}'s Organization` : 'Receiver Organization',
       contactPerson: req.user.fullName || 'Receiver Contact',
-      organizationAddress: req.user.city || '87 Elm Street, Downtown, CA 90210',
+      organizationAddress: req.user.city || '',
       storageCapacity: 'Refrigerated & Dry',
       operatingHours: '08:00 - 18:00',
-      phone: req.user.phone || '+1 (555) 280-4400',
-      email: req.user.email || 'receiver@foodshare.org',
+      phone: req.user.phone || '',
+      email: req.user.email || '',
       website: '',
-      dropoffAddress: req.user.city || '87 Elm Street, Downtown, CA 90210',
+      dropoffAddress: req.user.city || '',
     })
   }
 
@@ -1658,7 +1671,7 @@ export const getReceiverProfile = asyncHandler(async (req, res) => {
 
 // 17. PUT /api/receiver/profile
 export const updateReceiverProfile = asyncHandler(async (req, res) => {
-  const { organizationName, contactPerson, phone, email, website, dropoffAddress, about, lat, lng } = req.body
+  const { organizationName, contactPerson, phone, email, website, dropoffAddress, about, lat, lng, pinConfirmed } = req.body
   const userId = req.user._id
 
   if (!organizationName || !contactPerson || !email) {
@@ -1671,31 +1684,42 @@ export const updateReceiverProfile = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Please provide a valid email address.')
   }
 
-  const cleanDropoff = dropoffAddress ? dropoffAddress.trim() : ''
-  let verifiedLat = lat != null && !isNaN(Number(lat)) ? Number(lat) : null
-  let verifiedLng = lng != null && !isNaN(Number(lng)) ? Number(lng) : null
-
-  if (cleanDropoff) {
-    const verified = await ensureAccurateProfileCoords(cleanDropoff, verifiedLat, verifiedLng)
-    if (verified) {
-      verifiedLat = verified.lat
-      verifiedLng = verified.lng
-    }
+  const existingProfile = await ReceiverProfile.findOne({ user: userId }).lean()
+  const resolved = await resolveProfileLocationUpdate({
+    existingAddress: existingProfile?.dropoffAddress || existingProfile?.organizationAddress || '',
+    existingLat: existingProfile?.lat ?? null,
+    existingLng: existingProfile?.lng ?? null,
+    existingConfirmed: Boolean(existingProfile?.locationConfirmed),
+    newAddress: dropoffAddress,
+    lat,
+    lng,
+    pinConfirmed: Boolean(pinConfirmed),
+    requireCoordsOnAddressChange: true,
+  })
+  if (resolved.error) {
+    throw new ApiError(400, resolved.error)
   }
+
+  const cleanDropoff = resolved.address
+  const verifiedLat = resolved.lat
+  const verifiedLng = resolved.lng
 
   const profile = await ReceiverProfile.findOneAndUpdate(
     { user: userId },
     {
       organizationName: organizationName.trim(),
       contactPerson: contactPerson.trim(),
-      phone: phone ? phone.trim() : req.user.phone || '+1 (555) 280-4400',
+      phone: phone ? phone.trim() : req.user.phone || '',
       email: email.trim().toLowerCase(),
       dropoffAddress: cleanDropoff,
       organizationAddress: cleanDropoff,
       ...(about !== undefined && { about: (about || '').trim() }),
       ...(website !== undefined && { website: (website || '').trim() }),
-      ...(verifiedLat != null && { lat: verifiedLat }),
-      ...(verifiedLng != null && { lng: verifiedLng }),
+      ...(verifiedLat != null && verifiedLng != null && {
+        lat: verifiedLat,
+        lng: verifiedLng,
+        locationConfirmed: Boolean(resolved.locationConfirmed),
+      }),
     },
     { new: true, upsert: true }
   )
@@ -1704,7 +1728,6 @@ export const updateReceiverProfile = asyncHandler(async (req, res) => {
     fullName: contactPerson.trim(),
     phone: phone ? phone.trim() : req.user.phone,
     email: email.trim().toLowerCase(),
-    ...(cleanDropoff && { address: cleanDropoff }),
   })
 
   // Synchronize any active deliveries so donor & volunteer tracking immediately reflects the new address & coordinates

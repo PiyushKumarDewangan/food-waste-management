@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
-import { User, Mail, Phone, MapPin } from 'lucide-react'
+import { User, Mail, Phone, MapPin, AlertCircle } from 'lucide-react'
 import Input from '../ui/Input.jsx'
 import PasswordInput from '../ui/PasswordInput.jsx'
 import PasswordStrength from '../ui/PasswordStrength.jsx'
@@ -8,6 +8,7 @@ import Checkbox from '../ui/Checkbox.jsx'
 import Button from '../ui/Button.jsx'
 import { useRegistration } from '../../context/RegistrationContext.jsx'
 import { COUNTRY_CODES } from '../../utils/constants'
+import authService from '../../services/authService'
 import {
   validateRequired,
   validateEmail,
@@ -22,11 +23,15 @@ export default function AccountDetailsForm() {
   const navigate = useNavigate()
   const { data, updateFields, markStepComplete } = useRegistration()
   const [errors, setErrors] = useState({})
+  const [submitting, setSubmitting] = useState(false)
+  const [formError, setFormError] = useState('')
+  const submittingRef = useRef(false)
 
   const handleChange = (field) => (e) => {
     const value = field === 'termsAccepted' ? e.target.checked : e.target.value
     updateFields({ [field]: value })
     if (errors[field]) setErrors((prev) => ({ ...prev, [field]: '' }))
+    if (formError) setFormError('')
   }
 
   const validate = () => {
@@ -43,15 +48,68 @@ export default function AccountDetailsForm() {
     return Object.keys(nextErrors).length === 0
   }
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
+    if (submittingRef.current || submitting) return
+    setFormError('')
     if (!validate()) return
-    markStepComplete('account')
-    navigate('/register/role')
+
+    const cleanEmail = String(data.email || '').trim().toLowerCase()
+    // If the user already verified this exact email and returned only to adjust details like city/name
+    if (data.emailVerified && data.emailVerificationToken && data.verifiedEmail?.toLowerCase() === cleanEmail) {
+      markStepComplete('account')
+      markStepComplete('verify-email')
+      navigate('/register/role')
+      return
+    }
+
+    submittingRef.current = true
+    setSubmitting(true)
+    try {
+      const res = await authService.sendEmailOtp({
+        email: String(data.email || '').trim(),
+        fullName: String(data.fullName || '').trim(),
+        phone: `${data.countryCode}${data.phone}`,
+      })
+      const expiresInSec = Number(res?.data?.expiresInSeconds) || 300
+      const cooldownSec = Number(res?.data?.cooldownSeconds) || 60
+      const now = Date.now()
+      updateFields({
+        emailVerified: false,
+        verifiedEmail: '',
+        emailVerificationToken: '',
+        otpExpiresAt: now + expiresInSec * 1000,
+        otpCooldownUntil: now + cooldownSec * 1000,
+      })
+      markStepComplete('account')
+      navigate('/register/verify-email')
+    } catch (err) {
+      const retryAfter = err.errors?.[0]?.retryAfterSeconds
+      if (retryAfter && err.statusCode === 429) {
+        // Still allow returning to verification screen if an active OTP cooldown exists
+        updateFields({ otpCooldownUntil: Date.now() + Number(retryAfter) * 1000 })
+        markStepComplete('account')
+        navigate('/register/verify-email')
+        return
+      }
+      if (err.statusCode === 409) {
+        const msg = err.message || 'An account with this email already exists.'
+        if (msg.toLowerCase().includes('phone')) {
+          setErrors((prev) => ({ ...prev, phone: msg }))
+        } else {
+          setErrors((prev) => ({ ...prev, email: msg }))
+        }
+      } else {
+        setFormError(err.message || 'Unable to send verification email. Please try again.')
+      }
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-8 py-9">
+    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-5 sm:px-8 py-7 sm:py-9">
       <h1 className="text-xl font-bold text-ink">Create your account</h1>
       <p className="text-sm text-gray-500 mt-1 mb-6">Join the movement to reduce food waste.</p>
 
@@ -163,8 +221,24 @@ export default function AccountDetailsForm() {
           }
         />
 
-        <Button type="submit" variant="primary" className="w-full justify-center">
-          Continue →
+        {formError && (
+          <div
+            role="alert"
+            className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700 flex items-center gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{formError}</span>
+          </div>
+        )}
+
+        <Button
+          type="submit"
+          variant="primary"
+          loading={submitting}
+          disabled={submitting}
+          className="w-full justify-center"
+        >
+          {submitting ? 'Sending verification code...' : 'Continue →'}
         </Button>
       </form>
 

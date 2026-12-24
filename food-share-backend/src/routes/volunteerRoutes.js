@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { authenticate } from '../middleware/authenticate.js'
 import { authorize } from '../middleware/authorize.js'
+import { otpVerifyRateLimiter } from '../middleware/rateLimiter.js'
 import { validateRequest } from '../middleware/validateRequest.js'
 import { reviewActionValidator, rejectActionValidator } from '../validators/adminValidators.js'
 import {
@@ -37,9 +38,9 @@ router.post('/me/deliveries/:id/accept', authenticate, authorize('volunteer'), a
 router.patch('/me/deliveries/:id/transport', authenticate, authorize('volunteer'), switchDeliveryTransport)
 router.post('/me/deliveries/:id/cancel', authenticate, authorize('volunteer'), cancelDelivery)
 router.post('/me/deliveries/:id/report-issue', authenticate, authorize('volunteer'), reportIssueAndReassign)
-router.post('/me/deliveries/:id/verify-pickup', authenticate, authorize('volunteer'), verifyVolunteerPickup)
+router.post('/me/deliveries/:id/verify-pickup', authenticate, authorize('volunteer'), otpVerifyRateLimiter, verifyVolunteerPickup)
 router.post('/me/deliveries/:id/start-delivery', authenticate, authorize('volunteer'), startVolunteerDelivery)
-router.post('/me/deliveries/:id/verify-delivery', authenticate, authorize('volunteer'), verifyVolunteerDelivery)
+router.post('/me/deliveries/:id/verify-delivery', authenticate, authorize('volunteer'), otpVerifyRateLimiter, verifyVolunteerDelivery)
 router.patch('/me/deliveries/:id/location', authenticate, authorize('volunteer'), updateDeliveryLocation)
 
 // Admin-only review endpoints

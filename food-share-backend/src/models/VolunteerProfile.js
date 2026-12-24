@@ -19,7 +19,7 @@ const volunteerProfileSchema = new mongoose.Schema(
     serviceRadius: { type: String, required: true, trim: true },
     transportType: {
       type: String,
-      enum: ['walking', 'bicycle', 'motorcycle', 'car', 'other'],
+      enum: ['walking', 'bicycle', 'motorcycle', 'electric_bike', 'car', 'other'],
       required: true,
     },
     vehicleNumber: { type: String, trim: true, default: '' },
@@ -42,6 +42,7 @@ const volunteerProfileSchema = new mongoose.Schema(
     operatingNeighborhood: { type: String, trim: true, default: '' },
     lat: { type: Number, default: null },
     lng: { type: Number, default: null },
+    locationConfirmed: { type: Boolean, default: false },
     smartDispatch: { type: Boolean, default: true },
 
     // Notification Preferences

@@ -45,6 +45,7 @@ export default function VolunteerProfile() {
   const [emergencyContact, setEmergencyContact] = useState('')
   const [operatingNeighborhood, setOperatingNeighborhood] = useState('')
   const [coords, setCoords] = useState({ lat: null, lng: null })
+  const [pinConfirmed, setPinConfirmed] = useState(false)
   const [transportType, setTransportType] = useState('bicycle')
   const [vehicleNumber, setVehicleNumber] = useState('')
   const [radiusKm, setRadiusKm] = useState(5)
@@ -57,6 +58,7 @@ export default function VolunteerProfile() {
     emergencyContact: '',
     operatingNeighborhood: '',
     coords: { lat: null, lng: null },
+    pinConfirmed: false,
     transportType: 'bicycle',
     vehicleNumber: '',
     radiusKm: 5,
@@ -102,6 +104,7 @@ export default function VolunteerProfile() {
           const initEmergency = p.emergencyContact || ''
           const initNeighborhood = p.operatingNeighborhood || ''
           const initCoords = { lat: p.lat ?? null, lng: p.lng ?? null }
+          const initConfirmed = Boolean(p.locationConfirmed || (p.lat != null && p.lng != null))
           const initTransport = p.transportType || 'bicycle'
           const initVehicleNo = p.vehicleNumber || ''
           const initRadius = parseInt(p.serviceRadius) || 5
@@ -113,6 +116,7 @@ export default function VolunteerProfile() {
           setEmergencyContact(initEmergency)
           setOperatingNeighborhood(initNeighborhood)
           setCoords(initCoords)
+          setPinConfirmed(initConfirmed)
           setTransportType(initTransport)
           setVehicleNumber(initVehicleNo)
           setRadiusKm(initRadius)
@@ -124,6 +128,7 @@ export default function VolunteerProfile() {
             emergencyContact: initEmergency,
             operatingNeighborhood: initNeighborhood,
             coords: initCoords,
+            pinConfirmed: initConfirmed,
             transportType: initTransport,
             vehicleNumber: initVehicleNo,
             radiusKm: initRadius,
@@ -180,6 +185,7 @@ export default function VolunteerProfile() {
     setEmergencyContact(savedSnapshot.emergencyContact)
     setOperatingNeighborhood(savedSnapshot.operatingNeighborhood)
     setCoords(savedSnapshot.coords || { lat: null, lng: null })
+    setPinConfirmed(Boolean(savedSnapshot.pinConfirmed))
     setTransportType(savedSnapshot.transportType)
     setVehicleNumber(savedSnapshot.vehicleNumber)
     setRadiusKm(savedSnapshot.radiusKm)
@@ -249,13 +255,24 @@ export default function VolunteerProfile() {
         }
       }
 
-      // 2. Save profile information
+      // 2. Save profile information with validated coordinates
       let finalCoords = coords
-      if ((finalCoords.lat == null || finalCoords.lng == null) && operatingNeighborhood.trim()) {
-        const geo = await geocodeAddress(operatingNeighborhood.trim())
+      let finalConfirmed = pinConfirmed
+      const cleanNeighborhood = operatingNeighborhood.trim()
+      const addrChanged =
+        cleanNeighborhood.toLowerCase() !== (savedSnapshot.operatingNeighborhood || '').trim().toLowerCase()
+
+      if ((finalCoords.lat == null || finalCoords.lng == null) && cleanNeighborhood) {
+        const geo = await geocodeAddress(cleanNeighborhood)
         if (geo?.lat != null && geo?.lng != null) {
           finalCoords = { lat: geo.lat, lng: geo.lng }
           setCoords(finalCoords)
+        } else if (addrChanged) {
+          setErrorMsg(
+            'Could not locate map coordinates for that neighborhood. Please select a suggested address or confirm your pin on the map.'
+          )
+          setSaving(false)
+          return
         }
       }
 
@@ -264,17 +281,27 @@ export default function VolunteerProfile() {
       const cfg = getTransportConfig(transportType)
       const clampedRadius = Math.min(Math.max(1, radiusKm), cfg.maxKm)
 
-      await volunteerService.updateProfile({
+      const saveRes = await volunteerService.updateProfile({
         fullName: fullName.trim(),
         phone: phone.trim(),
         emergencyContact: emergencyContact.trim(),
-        operatingNeighborhood: operatingNeighborhood.trim(),
+        operatingNeighborhood: cleanNeighborhood,
         lat: finalCoords.lat,
         lng: finalCoords.lng,
+        pinConfirmed: Boolean(finalConfirmed),
         transportType,
         vehicleNumber: cleanedVehicleNumber,
         serviceRadius: `${clampedRadius} km`,
       })
+
+      const updatedP = saveRes?.data?.profile
+      const savedCoords = {
+        lat: updatedP?.lat ?? finalCoords.lat ?? null,
+        lng: updatedP?.lng ?? finalCoords.lng ?? null,
+      }
+      const savedConf = Boolean(updatedP?.locationConfirmed ?? finalConfirmed)
+      setCoords(savedCoords)
+      setPinConfirmed(savedConf)
 
       if (updateUser) {
         updateUser({
@@ -287,8 +314,9 @@ export default function VolunteerProfile() {
         fullName: fullName.trim(),
         phone: phone.trim(),
         emergencyContact: emergencyContact.trim(),
-        operatingNeighborhood: operatingNeighborhood.trim(),
-        coords: finalCoords,
+        operatingNeighborhood: updatedP?.operatingNeighborhood || cleanNeighborhood,
+        coords: savedCoords,
+        pinConfirmed: savedConf,
         transportType,
         vehicleNumber: cleanedVehicleNumber,
         radiusKm: clampedRadius,
@@ -298,7 +326,7 @@ export default function VolunteerProfile() {
       setSuccessMsg('Profile updated successfully!')
       setTimeout(() => setSuccessMsg(''), 4500)
     } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Failed to save profile changes.')
+      setErrorMsg(err.response?.data?.message || err.message || 'Failed to save profile changes.')
     } finally {
       setSaving(false)
       setUploadingPhoto(false)
@@ -651,14 +679,17 @@ export default function VolunteerProfile() {
                   setOperatingNeighborhood(addr)
                   if (addr !== operatingNeighborhood) {
                     setCoords({ lat: null, lng: null })
+                    setPinConfirmed(false)
                   }
                 }}
                 onSelectLocation={(loc) => {
                   setOperatingNeighborhood(loc.address)
                   if (loc.lat != null && loc.lng != null) {
                     setCoords({ lat: loc.lat, lng: loc.lng })
+                    setPinConfirmed(true)
                   } else {
                     setCoords({ lat: null, lng: null })
+                    setPinConfirmed(false)
                   }
                 }}
                 disabled={!isEditing}

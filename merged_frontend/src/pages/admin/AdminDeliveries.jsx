@@ -329,13 +329,14 @@ export default function AdminDeliveries() {
 
           <div className="rounded-xl overflow-hidden border border-gray-200">
             <LiveTrackingMap
-              pickupCoords={liveTrackExchange?.donor?.coords || { lat: 21.1965, lng: 81.3552 }}
-              dropoffCoords={liveTrackExchange?.receiver?.coords || { lat: 21.2269, lng: 81.6366 }}
-              volunteerCoords={liveTrackExchange?.volunteer?.coords || { lat: 21.2144, lng: 81.45 }}
-              pickupAddress={liveTrackExchange?.donor?.area || (liveTrackExchange ? `${liveTrackExchange.donor?.name} (${liveTrackExchange.donor?.area})` : 'Sector 4 Bhilai')}
-              dropoffAddress={liveTrackExchange?.receiver?.area || (liveTrackExchange ? `${liveTrackExchange.receiver?.name} (${liveTrackExchange.receiver?.area})` : 'Tikrapara Raipur')}
+              pickupCoords={liveTrackExchange?.donor?.coords || null}
+              dropoffCoords={liveTrackExchange?.receiver?.coords || null}
+              volunteerCoords={liveTrackExchange?.volunteer?.coords || null}
+              pickupAddress={liveTrackExchange?.donor?.area || (liveTrackExchange?.donor?.name ? `${liveTrackExchange.donor.name}` : '')}
+              dropoffAddress={liveTrackExchange?.receiver?.area || (liveTrackExchange?.receiver?.name ? `${liveTrackExchange.receiver.name}` : '')}
               volunteerName={liveTrackExchange?.volunteer?.name || 'Assigned Courier'}
-              volunteerTransport={liveTrackExchange?.volunteer?.vehicle?.toLowerCase() || 'bicycle'}
+              volunteerTransport={liveTrackExchange?.volunteer?.vehicle?.toLowerCase() || 'car'}
+              deliveryType={liveTrackExchange?.deliveryType || 'volunteer_delivery'}
               status={liveTrackExchange?.rawStatus || (liveTrackExchange?.deliveryStage === 'Delivered' ? 'delivered' : 'in_transit')}
               height="480px"
               showExternalNav={false}
@@ -478,13 +479,19 @@ export default function AdminDeliveries() {
                   {receiptModalData.volunteer?.name || 'Courier'}
                 </span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-gray-500">Verified OTP:</span>
-                <span className="font-mono font-bold text-primary">{receiptModalData.deliveryCode || receiptModalData.pickupCode || '849-210'}</span>
+              <div className="flex justify-between gap-2">
+                <span className="text-gray-500">Verification:</span>
+                <span className="font-semibold text-emerald-700 text-right">
+                  {receiptModalData.verificationStatus?.deliveryVerified || receiptModalData.rawStatus === 'completed'
+                    ? 'Cryptographically Verified ✓'
+                    : receiptModalData.verificationStatus?.pickupVerified
+                    ? 'Stage 1 Verified · Awaiting Drop-off'
+                    : 'Awaiting Handover Verification'}
+                </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-gray-500">Status:</span>
-                <span className="font-bold text-emerald-600">Successfully Confirmed</span>
+                <span className="font-bold text-emerald-600">{receiptModalData.deliveryStage || 'Active'}</span>
               </div>
             </div>
 

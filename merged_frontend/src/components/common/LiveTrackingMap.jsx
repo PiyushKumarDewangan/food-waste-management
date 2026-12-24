@@ -18,8 +18,9 @@ import {
   Sparkles,
   ChevronUp,
   ChevronDown,
+  AlertCircle,
 } from 'lucide-react'
-import { getRoadRoute, geocodeAddress } from '../../services/mapsService'
+import { getRoadRoute, geocodeAddress, formatEtaDurationText } from '../../services/mapsService'
 import {
   TILE_PROVIDERS,
   ROUTE_STYLES,
@@ -29,7 +30,7 @@ import {
   fitMapBounds,
 } from './mapDesignSystem'
 
-// Default center: Chhattisgarh central corridor (Bhilai / Durg / Raipur)
+// Fallback map center used only when neither pickup nor dropoff coordinates exist yet
 const DEFAULT_CENTER = { lat: 21.2144, lng: 81.3805 }
 
 // Google Encoded Polyline decoder
@@ -77,7 +78,8 @@ export default function LiveTrackingMap({
   pickupAddress = 'Donor Pickup Location',
   dropoffAddress = 'Receiver Delivery Address',
   volunteerName = 'Volunteer Courier',
-  volunteerTransport = 'bicycle',
+  volunteerTransport = 'motorcycle',
+  deliveryType = 'volunteer_delivery',
   status = 'in_transit',
   height = '400px',
   showExternalNav = true,
@@ -98,13 +100,20 @@ export default function LiveTrackingMap({
   const [isExpanded, setIsExpanded] = useState(false)
   const [isNavMinimized, setIsNavMinimized] = useState(false)
   const [activeTileKey, setActiveTileKey] = useState('roadmap') // 'roadmap' | 'satellite' | 'terrain'
-  const [routeInfo, setRouteInfo] = useState({ distanceKm: null, etaMinutes: null })
+  const [routeInfo, setRouteInfo] = useState({ distanceKm: null, etaMinutes: null, durationText: null })
+  const [routeError, setRouteError] = useState('')
+  const [isResolvingCoords, setIsResolvingCoords] = useState(false)
   const [roadPolylinePoints, setRoadPolylinePoints] = useState(null)
   const [isRoadRouted, setIsRoadRouted] = useState(false)
   const [routingProvider, setRoutingProvider] = useState('')
   const [autoFollow, setAutoFollow] = useState(true)
   const [userInteracted, setUserInteracted] = useState(false)
   const [geoNotice, setGeoNotice] = useState('')
+
+  const effectiveTransport =
+    deliveryType === 'direct_pickup' && (volunteerTransport || '').toLowerCase() === 'walking'
+      ? 'car'
+      : volunteerTransport || 'motorcycle'
 
   // Determine if the exchange has passed donor handover (Stage 2)
   const isPostHandover = [
@@ -168,90 +177,48 @@ export default function LiveTrackingMap({
     let isCancelled = false
 
     async function resolveCoordinates() {
-      let p =
-        pickupCoords?.lat != null && pickupCoords?.lng != null
-          ? { lat: Number(pickupCoords.lat), lng: Number(pickupCoords.lng) }
-          : null
-      let d =
-        dropoffCoords?.lat != null && dropoffCoords?.lng != null
-          ? { lat: Number(dropoffCoords.lat), lng: Number(dropoffCoords.lng) }
-          : null
-      let b =
-        volunteerBaseCoords?.lat != null && volunteerBaseCoords?.lng != null
-          ? { lat: Number(volunteerBaseCoords.lat), lng: Number(volunteerBaseCoords.lng) }
-          : null
-      let v =
-        volunteerCoords?.lat != null && volunteerCoords?.lng != null
-          ? { lat: Number(volunteerCoords.lat), lng: Number(volunteerCoords.lng) }
-          : b
-
-      const dropLower = (displayDropoffAddress || '').toLowerCase()
-      const explicitlyTikrapara =
-        dropLower.includes('tikrapara') ||
-        dropLower.includes('pujari nagar') ||
-        dropLower.includes('mahamai para')
-
-      // Only snap Mowa-area clinic coords if the user's address explicitly says Tikrapara/Pujari Nagar/Mahamai Para
-      if (explicitlyTikrapara && d && d.lat > 21.26 && d.lng > 81.65) {
-        d = { lat: 21.2273925, lng: 81.6357026 }
+      setIsResolvingCoords(true)
+      const validCoord = (c) => {
+        if (!c || c.lat === null || c.lat === undefined || c.lng === null || c.lng === undefined) return null
+        const nLat = Number(c.lat)
+        const nLng = Number(c.lng)
+        if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return null
+        if (Math.abs(nLat) < 1e-6 && Math.abs(nLng) < 1e-6) return null
+        return { lat: nLat, lng: nLng }
       }
 
-      const isSuspectIdentical =
-        p &&
-        d &&
-        Math.abs(p.lat - d.lat) < 0.002 &&
-        Math.abs(p.lng - d.lng) < 0.002 &&
-        pickupAddress &&
-        displayDropoffAddress &&
-        pickupAddress.trim().toLowerCase() !== displayDropoffAddress.trim().toLowerCase()
+      let p = validCoord(pickupCoords)
+      let d = validCoord(dropoffCoords)
+      let b = validCoord(volunteerBaseCoords)
+      let v = validCoord(volunteerCoords) || b
 
-      if (!p || isSuspectIdentical) {
-        if (pickupAddress && pickupAddress !== 'Donor Pickup Location') {
-          const geoP = await geocodeAddress(pickupAddress)
-          if (geoP && !isCancelled) {
-            p = { lat: geoP.lat, lng: geoP.lng }
-          }
+      if (!p && pickupAddress && pickupAddress !== 'Donor Pickup Location') {
+        const geoP = await geocodeAddress(pickupAddress)
+        if (geoP && geoP.lat != null && geoP.lng != null && !isCancelled) {
+          p = { lat: Number(geoP.lat), lng: Number(geoP.lng) }
         }
       }
 
-      if (!d || isSuspectIdentical) {
-        if (displayDropoffAddress && displayDropoffAddress !== 'Receiver Delivery Address') {
-          const geoD = await geocodeAddress(displayDropoffAddress)
-          if (geoD && !isCancelled) {
-            if (explicitlyTikrapara && geoD.lat > 21.26 && geoD.lng > 81.65) {
-              d = { lat: 21.2273925, lng: 81.6357026 }
-            } else {
-              d = { lat: geoD.lat, lng: geoD.lng }
-            }
-          }
+      if (!d && displayDropoffAddress && displayDropoffAddress !== 'Receiver Delivery Address') {
+        const geoD = await geocodeAddress(displayDropoffAddress)
+        if (geoD && geoD.lat != null && geoD.lng != null && !isCancelled) {
+          d = { lat: Number(geoD.lat), lng: Number(geoD.lng) }
         }
       }
 
       if (!b && volunteerBaseAddress && volunteerBaseAddress.trim().length >= 2) {
         const geoV = await geocodeAddress(volunteerBaseAddress.trim())
-        if (geoV && !isCancelled) {
-          b = { lat: geoV.lat, lng: geoV.lng }
+        if (geoV && geoV.lat != null && geoV.lng != null && !isCancelled) {
+          b = { lat: Number(geoV.lat), lng: Number(geoV.lng) }
         }
       }
       if (!v && b) {
         v = b
       }
 
-      if (!p) {
-        const lowerP = (pickupAddress || '').toLowerCase()
-        if (lowerP.includes('bhilai') || lowerP.includes('sector')) {
-          p = { lat: 21.1965, lng: 81.3552 }
-        } else {
-          p = DEFAULT_CENTER
-        }
-      }
-
-      if (!d) {
-        d = b || p || DEFAULT_CENTER
-      }
-
       if (!isCancelled) {
         setResolvedCoords({ pickup: p, dropoff: d, volunteer: v, base: b })
+        setIsResolvingCoords(false)
       }
     }
 
@@ -274,16 +241,16 @@ export default function LiveTrackingMap({
     volunteerBaseAddress,
   ])
 
-  const finalPickup = resolvedCoords.pickup || DEFAULT_CENTER
-  const finalDropoff = resolvedCoords.dropoff || { lat: 21.2273925, lng: 81.6357026 }
+  const finalPickup = resolvedCoords.pickup
+  const finalDropoff = resolvedCoords.dropoff
 
   // Courier position
   const validCourier = useMemo(() => {
     if (volunteerCoords?.lat != null && volunteerCoords?.lng != null) {
-      return {
-        lat: Number(volunteerCoords.lat),
-        lng: Number(volunteerCoords.lng),
-        heading: volunteerCoords.heading ?? null,
+      const nLat = Number(volunteerCoords.lat)
+      const nLng = Number(volunteerCoords.lng)
+      if (Number.isFinite(nLat) && Number.isFinite(nLng) && (Math.abs(nLat) > 1e-6 || Math.abs(nLng) > 1e-6)) {
+        return { lat: nLat, lng: nLng, heading: volunteerCoords.heading ?? null }
       }
     }
     if (resolvedCoords.volunteer?.lat != null && resolvedCoords.volunteer?.lng != null) {
@@ -293,21 +260,6 @@ export default function LiveTrackingMap({
         heading: null,
       }
     }
-    // Realistic interpolation if courier is active but GPS watch is connecting
-    if (['picked_up_by_volunteer', 'picked_up', 'out_for_delivery', 'in_transit'].includes(status)) {
-      return {
-        lat: Number((finalPickup.lat * 0.45 + finalDropoff.lat * 0.55).toFixed(6)),
-        lng: Number((finalPickup.lng * 0.45 + finalDropoff.lng * 0.55).toFixed(6)),
-        heading: 45,
-      }
-    }
-    if (status === 'volunteer_assigned' || status === 'assigned') {
-      return {
-        lat: Number((finalPickup.lat + 0.012).toFixed(6)),
-        lng: Number((finalPickup.lng - 0.015).toFixed(6)),
-        heading: 135,
-      }
-    }
     return null
   }, [
     volunteerCoords?.lat,
@@ -315,11 +267,6 @@ export default function LiveTrackingMap({
     volunteerCoords?.heading,
     resolvedCoords.volunteer?.lat,
     resolvedCoords.volunteer?.lng,
-    status,
-    finalPickup.lat,
-    finalPickup.lng,
-    finalDropoff.lat,
-    finalDropoff.lng,
   ])
 
   const leg1Origin = useMemo(() => {
@@ -334,9 +281,11 @@ export default function LiveTrackingMap({
     let isCancelled = false
 
     async function fetchRoadRoute() {
+      if (isResolvingCoords) return
+
       let originLat, originLng, destLat, destLng, originAddr, destAddr
 
-      if (activeLeg === 'pickup' && leg1Origin) {
+      if (activeLeg === 'pickup' && leg1Origin && finalPickup) {
         // Stage 1 Leg: Courier Base / GPS -> Donor Pickup
         originLat = leg1Origin.lat
         originLng = leg1Origin.lng
@@ -344,12 +293,12 @@ export default function LiveTrackingMap({
         destLng = finalPickup.lng
         originAddr = volunteerBaseAddress || 'Volunteer Courier'
         destAddr = pickupAddress
-      } else {
+      } else if (finalDropoff) {
         // Stage 2 Leg: If courier is in transit, route from Courier -> Receiver; otherwise Donor -> Receiver
         if (validCourier && isPostHandover) {
           originLat = validCourier.lat
           originLng = validCourier.lng
-        } else {
+        } else if (finalPickup) {
           originLat = finalPickup.lat
           originLng = finalPickup.lng
         }
@@ -359,7 +308,20 @@ export default function LiveTrackingMap({
         destAddr = displayDropoffAddress
       }
 
-      if (!originLat || !destLat) return
+      if (
+        !Number.isFinite(originLat) ||
+        !Number.isFinite(originLng) ||
+        !Number.isFinite(destLat) ||
+        !Number.isFinite(destLng)
+      ) {
+        setRoadPolylinePoints(null)
+        setIsRoadRouted(false)
+        setRouteInfo({ distanceKm: null, etaMinutes: null, durationText: null })
+        setRouteError('Route unavailable — pickup or drop-off pin is missing.')
+        return
+      }
+
+      setRouteError('')
 
       try {
         const route = await getRoadRoute({
@@ -369,7 +331,7 @@ export default function LiveTrackingMap({
           destLng,
           originAddress: originAddr,
           destAddress: destAddr,
-          travelMode: volunteerTransport,
+          travelMode: effectiveTransport,
         })
 
         if (isCancelled) return
@@ -383,12 +345,14 @@ export default function LiveTrackingMap({
           }
 
           if (points.length > 0) {
+            const mins = Math.max(1, Math.round((Number(route.durationSeconds) || 60) / 60))
             setRoadPolylinePoints(points)
             setIsRoadRouted(true)
             setRoutingProvider(route.provider || 'OSRM Driving Engine')
             setRouteInfo({
               distanceKm: route.distanceKm,
-              etaMinutes: Math.max(1, Math.round(route.durationSeconds / 60)),
+              etaMinutes: mins,
+              durationText: route.durationText || formatEtaDurationText(mins * 60),
             })
             return
           }
@@ -397,7 +361,7 @@ export default function LiveTrackingMap({
         console.warn('Road routing error:', err.message)
       }
 
-      // Straight-line fallback
+      // Formula fallback: Estimated Time = Route Distance / Average Vehicle Speed
       if (!isCancelled) {
         setIsRoadRouted(false)
         setRoutingProvider('Estimated')
@@ -412,16 +376,30 @@ export default function LiveTrackingMap({
             Math.sin(dLon / 2)
         const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
         const dist = Number((R * c).toFixed(1))
-        const lowerMode = (volunteerTransport || '').toLowerCase()
+        if (!Number.isFinite(dist)) {
+          setRouteInfo({ distanceKm: null, etaMinutes: null, durationText: null })
+          setRouteError('Unable to calculate route for these coordinates.')
+          setRoadPolylinePoints(null)
+          return
+        }
+        const lowerMode = (effectiveTransport || '').toLowerCase()
         const speedKmh = lowerMode.includes('walk')
-          ? 4.8
-          : lowerMode.includes('bike') || lowerMode.includes('bicycle')
-          ? 14
-          : lowerMode.includes('motorcycle')
-          ? 36
-          : 35
-        const eta = Math.max(1, Math.round((dist / speedKmh) * 60))
-        setRouteInfo({ distanceKm: dist, etaMinutes: eta })
+          ? 5
+          : lowerMode.includes('bicycle') || lowerMode.includes('cycling') || lowerMode === 'cycle'
+          ? 15
+          : lowerMode.includes('electric_bike') ||
+            lowerMode.includes('motorcycle') ||
+            lowerMode.includes('two_wheeler') ||
+            lowerMode.includes('scooter') ||
+            lowerMode === 'bike'
+          ? 35
+          : 40
+        const eta = dist > 0 ? Math.max(1, Math.round((dist / speedKmh) * 60)) : 1
+        setRouteInfo({
+          distanceKm: dist,
+          etaMinutes: eta,
+          durationText: formatEtaDurationText(eta * 60),
+        })
         setRoadPolylinePoints(null)
       }
     }
@@ -432,19 +410,21 @@ export default function LiveTrackingMap({
       isCancelled = true
     }
   }, [
+    isResolvingCoords,
     activeLeg,
-    finalPickup.lat,
-    finalPickup.lng,
-    finalDropoff.lat,
-    finalDropoff.lng,
+    finalPickup?.lat,
+    finalPickup?.lng,
+    finalDropoff?.lat,
+    finalDropoff?.lng,
     validCourier?.lat,
     validCourier?.lng,
     leg1Origin?.lat,
     leg1Origin?.lng,
     pickupAddress,
     dropoffAddress,
+    displayDropoffAddress,
     volunteerBaseAddress,
-    volunteerTransport,
+    effectiveTransport,
     isPostHandover,
   ])
 
@@ -452,12 +432,14 @@ export default function LiveTrackingMap({
   useEffect(() => {
     if (!mapContainerRef.current) return
 
+    const initialCenter = finalPickup || finalDropoff || validCourier || DEFAULT_CENTER
+
     if (!mapInstanceRef.current) {
       const map = L.map(mapContainerRef.current, {
         zoomControl: false,
         attributionControl: false,
         scrollWheelZoom: true,
-      }).setView([finalPickup.lat, finalPickup.lng], 13)
+      }).setView([initialCenter.lat, initialCenter.lng], 13)
 
       const tileConfig = TILE_PROVIDERS[activeTileKey] || TILE_PROVIDERS.roadmap
       const baseLayer = L.tileLayer(tileConfig.url, tileConfig.options).addTo(map)
@@ -489,43 +471,47 @@ export default function LiveTrackingMap({
     if (corePolylineRef.current) map.removeLayer(corePolylineRef.current)
 
     // Donor Marker (A)
-    const donorIcon = createPickupMarker({
-      label: `A · ${(pickupAddress || 'Donor Pickup').split(',')[0]}`,
-      isDone: isPostHandover,
-    })
-    const donorMarker = L.marker([finalPickup.lat, finalPickup.lng], {
-      icon: donorIcon,
-      zIndexOffset: 120,
-    })
-      .bindPopup(
-        `<div style="font-family: inherit; padding: 4px;"><strong>Pickup Location (Donor)</strong><br/><span style="color: #475569;">${pickupAddress}</span><br/><span style="color: ${
-          isPostHandover ? '#059669' : '#d97706'
-        }; font-weight: 700;">${isPostHandover ? '✓ Food Collected' : 'Pending Pickup'}</span></div>`
-      )
-      .addTo(map)
-    markersRef.current.pickup = donorMarker
+    if (finalPickup) {
+      const donorIcon = createPickupMarker({
+        label: `A · ${(pickupAddress || 'Donor Pickup').split(',')[0]}`,
+        isDone: isPostHandover,
+      })
+      const donorMarker = L.marker([finalPickup.lat, finalPickup.lng], {
+        icon: donorIcon,
+        zIndexOffset: 120,
+      })
+        .bindPopup(
+          `<div style="font-family: inherit; padding: 4px;"><strong>Pickup Location (Donor)</strong><br/><span style="color: #475569;">${pickupAddress}</span><br/><span style="color: ${
+            isPostHandover ? '#059669' : '#d97706'
+          }; font-weight: 700;">${isPostHandover ? '✓ Food Collected' : 'Pending Pickup'}</span></div>`
+        )
+        .addTo(map)
+      markersRef.current.pickup = donorMarker
+    }
 
     // Receiver Marker (B)
-    const cleanDropoffLabel = displayDropoffAddress.split(',')[0]
+    if (finalDropoff) {
+      const cleanDropoffLabel = displayDropoffAddress.split(',')[0]
 
-    const dropoffIcon = createDropoffMarker({
-      label: `B · ${cleanDropoffLabel}`,
-      isDone: ['completed', 'delivered'].includes(status),
-    })
-    const receiverMarker = L.marker([finalDropoff.lat, finalDropoff.lng], {
-      icon: dropoffIcon,
-      zIndexOffset: 100,
-    })
-      .bindPopup(
-        `<div style="font-family: inherit; padding: 4px;"><strong>Drop-off Location (Receiver)</strong><br/><span style="color: #475569;">${displayDropoffAddress}</span></div>`
-      )
-      .addTo(map)
-    markersRef.current.dropoff = receiverMarker
+      const dropoffIcon = createDropoffMarker({
+        label: `B · ${cleanDropoffLabel}`,
+        isDone: ['completed', 'delivered'].includes(status),
+      })
+      const receiverMarker = L.marker([finalDropoff.lat, finalDropoff.lng], {
+        icon: dropoffIcon,
+        zIndexOffset: 100,
+      })
+        .bindPopup(
+          `<div style="font-family: inherit; padding: 4px;"><strong>Drop-off Location (Receiver)</strong><br/><span style="color: #475569;">${displayDropoffAddress}</span></div>`
+        )
+        .addTo(map)
+      markersRef.current.dropoff = receiverMarker
+    }
 
     // Volunteer Courier Marker
     if (validCourier) {
       const courierIcon = createCourierMarker({
-        transportType: volunteerTransport,
+        transportType: effectiveTransport,
         heading: validCourier.heading,
         volunteerName: volunteerName.split(' ')[0],
         stage: activeLeg === 'pickup' ? 1 : 2,
@@ -535,7 +521,7 @@ export default function LiveTrackingMap({
         zIndexOffset: 300,
       })
         .bindPopup(
-          `<div style="font-family: inherit; padding: 4px;"><strong>Courier: ${volunteerName}</strong><br/>Mode: ${volunteerTransport}<br/>Status: ${status.replace(
+          `<div style="font-family: inherit; padding: 4px;"><strong>Courier: ${volunteerName}</strong><br/>Mode: ${effectiveTransport}<br/>Status: ${status.replace(
             /_/g,
             ' '
           )}</div>`
@@ -546,60 +532,63 @@ export default function LiveTrackingMap({
 
     // Dual-Layer Polyline
     let fallbackPoints = []
-    if (activeLeg === 'pickup' && leg1Origin) {
+    if (activeLeg === 'pickup' && leg1Origin && finalPickup) {
       fallbackPoints = [
         [leg1Origin.lat, leg1Origin.lng],
         [finalPickup.lat, finalPickup.lng],
       ]
-    } else {
+    } else if (finalDropoff) {
       const startPt =
         validCourier && isPostHandover
           ? [validCourier.lat, validCourier.lng]
-          : [finalPickup.lat, finalPickup.lng]
-      fallbackPoints = [startPt, [finalDropoff.lat, finalDropoff.lng]]
+          : finalPickup
+          ? [finalPickup.lat, finalPickup.lng]
+          : null
+      if (startPt) {
+        fallbackPoints = [startPt, [finalDropoff.lat, finalDropoff.lng]]
+      }
     }
 
     const routeCoords =
       roadPolylinePoints && roadPolylinePoints.length > 0 ? roadPolylinePoints : fallbackPoints
 
-    const styleTheme =
-      roadPolylinePoints && roadPolylinePoints.length > 0
-        ? activeLeg === 'pickup'
-          ? ROUTE_STYLES.stage1
-          : ROUTE_STYLES.stage2
-        : ROUTE_STYLES.fallback
+    if (routeCoords.length >= 2) {
+      const styleTheme =
+        roadPolylinePoints && roadPolylinePoints.length > 0
+          ? activeLeg === 'pickup'
+            ? ROUTE_STYLES.stage1
+            : ROUTE_STYLES.stage2
+          : ROUTE_STYLES.fallback
 
-    // Glow ribbon layer
-    const glowLine = L.polyline(routeCoords, styleTheme.glow).addTo(map)
-    glowPolylineRef.current = glowLine
+      glowPolylineRef.current = L.polyline(routeCoords, styleTheme.glow).addTo(map)
+      corePolylineRef.current = L.polyline(routeCoords, styleTheme.core).addTo(map)
+    }
 
-    // Vibrant road core layer
-    const coreLine = L.polyline(routeCoords, styleTheme.core).addTo(map)
-    corePolylineRef.current = coreLine
-
-    // Camera adjustment:
-    // On initial load or leg switch, frame the full route so the user immediately sees all points and road lines
-    const allPoints = [...routeCoords, [finalPickup.lat, finalPickup.lng], [finalDropoff.lat, finalDropoff.lng]]
+    const allPoints = [...routeCoords]
+    if (finalPickup) allPoints.push([finalPickup.lat, finalPickup.lng])
+    if (finalDropoff) allPoints.push([finalDropoff.lat, finalDropoff.lng])
     if (leg1Origin && activeLeg === 'pickup') {
       allPoints.push([leg1Origin.lat, leg1Origin.lng])
     }
-    if (!hasFittedInitialBoundsRef.current) {
-      fitMapBounds(map, allPoints, { padding: [60, 60], maxZoom: 15 })
-      hasFittedInitialBoundsRef.current = true
-    } else if (autoFollow && validCourier && userInteracted) {
-      map.panTo([validCourier.lat, validCourier.lng], { animate: true, duration: 0.8 })
-    } else if (!userInteracted) {
-      fitMapBounds(map, allPoints, { padding: [60, 60], maxZoom: 15 })
+    if (allPoints.length > 0) {
+      if (!hasFittedInitialBoundsRef.current) {
+        fitMapBounds(map, allPoints, { padding: [60, 60], maxZoom: 15 })
+        hasFittedInitialBoundsRef.current = true
+      } else if (autoFollow && validCourier && userInteracted) {
+        map.panTo([validCourier.lat, validCourier.lng], { animate: true, duration: 0.8 })
+      } else if (!userInteracted) {
+        fitMapBounds(map, allPoints, { padding: [60, 60], maxZoom: 15 })
+      }
     }
 
     setTimeout(() => {
       map.invalidateSize()
     }, 200)
   }, [
-    finalPickup.lat,
-    finalPickup.lng,
-    finalDropoff.lat,
-    finalDropoff.lng,
+    finalPickup?.lat,
+    finalPickup?.lng,
+    finalDropoff?.lat,
+    finalDropoff?.lng,
     validCourier?.lat,
     validCourier?.lng,
     validCourier?.heading,
@@ -610,22 +599,24 @@ export default function LiveTrackingMap({
     isExpanded,
     autoFollow,
     isPostHandover,
+    effectiveTransport,
   ])
 
   // Recenter / Fit View
   const handleFitRoute = useCallback(() => {
     if (!mapInstanceRef.current) return
-    const allCoords = [
-      [finalPickup.lat, finalPickup.lng],
-      [finalDropoff.lat, finalDropoff.lng],
-    ]
+    const allCoords = []
+    if (finalPickup) allCoords.push([finalPickup.lat, finalPickup.lng])
+    if (finalDropoff) allCoords.push([finalDropoff.lat, finalDropoff.lng])
     if (validCourier) {
       allCoords.push([validCourier.lat, validCourier.lng])
     }
     if (roadPolylinePoints && roadPolylinePoints.length > 0) {
       roadPolylinePoints.forEach((p) => allCoords.push(p))
     }
-    fitMapBounds(mapInstanceRef.current, allCoords, { padding: [60, 60], maxZoom: 15 })
+    if (allCoords.length > 0) {
+      fitMapBounds(mapInstanceRef.current, allCoords, { padding: [60, 60], maxZoom: 15 })
+    }
     setAutoFollow(false)
     setUserInteracted(true)
     setGeoNotice('Full route framed on screen')
@@ -651,24 +642,34 @@ export default function LiveTrackingMap({
 
   // External GPS launcher with high-precision coordinates
   const openExternalRoute = (targetType = 'pickup') => {
-    const travelMode =
-      volunteerTransport === 'walking'
-        ? 'walking'
-        : volunteerTransport === 'bicycle'
-        ? 'bicycling'
-        : 'driving'
+    const lowerMode = (effectiveTransport || '').toLowerCase()
+    const travelMode = lowerMode.includes('walk')
+      ? 'walking'
+      : lowerMode.includes('bicycle') || lowerMode.includes('cycling') || lowerMode === 'cycle'
+      ? 'bicycling'
+      : 'driving'
 
     let originLat, originLng, destLat, destLng
     if (targetType === 'pickup') {
+      if (!finalPickup) {
+        setGeoNotice('Pickup location pin is unavailable')
+        setTimeout(() => setGeoNotice(''), 2500)
+        return
+      }
       // Leg 1: Volunteer base / live GPS -> Donor pickup
       originLat = leg1Origin?.lat ?? null
       originLng = leg1Origin?.lng ?? null
       destLat = finalPickup.lat
       destLng = finalPickup.lng
     } else {
+      if (!finalDropoff) {
+        setGeoNotice('Drop-off location pin is unavailable')
+        setTimeout(() => setGeoNotice(''), 2500)
+        return
+      }
       // Leg 2: Donor pickup -> Receiver drop-off
-      originLat = finalPickup.lat
-      originLng = finalPickup.lng
+      originLat = finalPickup?.lat ?? null
+      originLng = finalPickup?.lng ?? null
       destLat = finalDropoff.lat
       destLng = finalDropoff.lng
     }
@@ -703,6 +704,10 @@ export default function LiveTrackingMap({
     return `${(pickupAddress || 'Donor Pickup').split(',')[0]} ➔ ${displayDropoffAddress.split(',')[0]}`
   }, [activeLeg, volunteerName, pickupAddress, displayDropoffAddress])
 
+  const formattedEta =
+    routeInfo.durationText ||
+    (routeInfo.etaMinutes != null ? formatEtaDurationText(routeInfo.etaMinutes * 60) : null)
+
   return (
     <div
       className={`relative rounded-3xl overflow-hidden border border-slate-200/90 shadow-sm bg-slate-50 transition-all ${
@@ -719,7 +724,7 @@ export default function LiveTrackingMap({
       </div>
 
       {/* Authentic Google Maps Floating Navigation Card (Ultra-Compact & Minimizable) */}
-      <div className="absolute top-3 left-3 right-3 sm:right-auto z-10 flex flex-col gap-2 pointer-events-none">
+      <div className="absolute top-3 left-3 right-14 sm:right-auto z-10 flex flex-col gap-2 pointer-events-none">
         {isNavMinimized ? (
           <button
             type="button"
@@ -728,7 +733,7 @@ export default function LiveTrackingMap({
             title="Click to expand trip details"
           >
             <span className="font-extrabold text-[#188038]">
-              {routeInfo.etaMinutes != null ? `${routeInfo.etaMinutes}m` : '--'}
+              {formattedEta || (routeError ? 'N/A' : '--')}
             </span>
             <span className="text-[#5f6368] text-[11px]">
               {routeInfo.distanceKm != null ? `(${routeInfo.distanceKm}km)` : ''}
@@ -745,16 +750,18 @@ export default function LiveTrackingMap({
             <ChevronDown className="w-3.5 h-3.5 text-[#5f6368]" />
           </button>
         ) : (
-          <div className="bg-white/95 backdrop-blur-xs px-3 py-2 rounded-2xl border border-[#dadce0] shadow-[0_2px_8px_rgba(60,64,67,0.22)] flex flex-col gap-1.5 pointer-events-auto max-w-[280px] sm:max-w-[320px] transition-all">
+          <div className="bg-white/95 backdrop-blur-xs px-3 py-2 rounded-2xl border border-[#dadce0] shadow-[0_2px_8px_rgba(60,64,67,0.22)] flex flex-col gap-1.5 pointer-events-auto max-w-full sm:max-w-[320px] transition-all">
             {/* Top Row: ETA, Distance, Leg Switcher, and Minimize Toggle */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-baseline gap-1 shrink-0">
-                <span className="text-base font-extrabold text-[#188038] tracking-tight">
-                  {routeInfo.etaMinutes != null ? `${routeInfo.etaMinutes} min` : '--'}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-baseline gap-1 min-w-0">
+                <span className="text-sm sm:text-base font-extrabold text-[#188038] tracking-tight whitespace-nowrap">
+                  {formattedEta || (routeError ? 'ETA unavailable' : '--')}
                 </span>
-                <span className="text-[11px] font-medium text-[#5f6368]">
-                  ({routeInfo.distanceKm != null ? `${routeInfo.distanceKm} km` : '--'})
-                </span>
+                {routeInfo.distanceKm != null && (
+                  <span className="text-[11px] font-medium text-[#5f6368] whitespace-nowrap">
+                    ({routeInfo.distanceKm} km)
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -814,6 +821,13 @@ export default function LiveTrackingMap({
                   : displayDropoffAddress.split(',')[0]}
               </span>
             </div>
+          </div>
+        )}
+
+        {routeError && (
+          <div className="self-start bg-amber-50/95 border border-amber-200 text-amber-900 text-[11px] font-semibold px-3 py-1.5 rounded-xl shadow-xs pointer-events-auto flex items-center gap-1.5 max-w-full sm:max-w-[320px]">
+            <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span className="leading-snug">{routeError}</span>
           </div>
         )}
 

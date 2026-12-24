@@ -18,6 +18,7 @@ const donorProfileSchema = new mongoose.Schema(
     pickupAddress: { type: String, required: true, trim: true },
     pickupAvailability: { type: String, required: true, trim: true },
     foodSafetyAccepted: { type: Boolean, required: true, default: false },
+    about: { type: String, trim: true, default: '' },
 
     // Placeholder fields for the future donor dashboard.
     totalDonationsPosted: { type: Number, default: 0 },
@@ -25,6 +26,7 @@ const donorProfileSchema = new mongoose.Schema(
 
     lat: { type: Number, default: null },
     lng: { type: Number, default: null },
+    locationConfirmed: { type: Boolean, default: false },
 
     // In-app Notification Preferences
     notificationPreferences: {

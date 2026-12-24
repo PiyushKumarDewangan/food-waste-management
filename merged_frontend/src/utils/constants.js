@@ -38,9 +38,10 @@ export const ROLE_OPTIONS = [
 ]
 
 export const REGISTRATION_STEPS = [
-  { key: 'account', label: 'Account Details', path: '/register/account' },
-  { key: 'role', label: 'Role Details', path: '/register/role' },
-  { key: 'details', label: 'Verification', path: '/register/details' },
+  { key: 'account', label: 'Account', path: '/register/account' },
+  { key: 'verify-email', label: 'Verify Email', path: '/register/verify-email' },
+  { key: 'role', label: 'Role', path: '/register/role' },
+  { key: 'details', label: 'Details', path: '/register/details' },
   { key: 'complete', label: 'Done', path: '/register/complete' },
 ]
 

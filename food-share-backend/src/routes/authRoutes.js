@@ -1,5 +1,8 @@
 import { Router } from 'express'
 import {
+  sendRegistrationEmailOtp,
+  resendRegistrationEmailOtp,
+  verifyRegistrationEmailOtp,
   registerDonor,
   registerReceiver,
   registerVolunteer,
@@ -15,9 +18,16 @@ import {
 } from '../controllers/authController.js'
 import { validateRequest } from '../middleware/validateRequest.js'
 import { authenticate } from '../middleware/authenticate.js'
-import { authRateLimiter, loginRateLimiter } from '../middleware/rateLimiter.js'
+import {
+  authRateLimiter,
+  loginRateLimiter,
+  emailOtpSendRateLimiter,
+  otpVerifyRateLimiter,
+} from '../middleware/rateLimiter.js'
 import { uploadVerificationDocument, uploadAvatar } from '../middleware/upload.js'
 import {
+  sendEmailOtpValidator,
+  verifyEmailOtpValidator,
   registerDonorValidator,
   registerReceiverValidator,
   registerVolunteerValidator,
@@ -28,6 +38,10 @@ import {
 } from '../validators/authValidators.js'
 
 const router = Router()
+
+router.post('/email-otp/send', emailOtpSendRateLimiter, sendEmailOtpValidator, validateRequest, sendRegistrationEmailOtp)
+router.post('/email-otp/resend', emailOtpSendRateLimiter, sendEmailOtpValidator, validateRequest, resendRegistrationEmailOtp)
+router.post('/email-otp/verify', otpVerifyRateLimiter, verifyEmailOtpValidator, validateRequest, verifyRegistrationEmailOtp)
 
 router.post('/register/donor', authRateLimiter, registerDonorValidator, validateRequest, registerDonor)
 

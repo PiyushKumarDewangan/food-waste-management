@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { MapPin, Clock } from 'lucide-react'
 import Input from '../ui/Input.jsx'
@@ -15,10 +15,11 @@ import authService from '../../services/authService'
 
 export default function VolunteerDetailsForm() {
   const navigate = useNavigate()
-  const { data, updateFields, markStepComplete, setSubmissionResult } = useRegistration()
+  const { data, updateFields, markStepComplete, clearDraftCredentials, setSubmissionResult } = useRegistration()
   const [errors, setErrors] = useState({})
   const [loading, setLoading] = useState(false)
   const [formError, setFormError] = useState('')
+  const submittingRef = useRef(false)
 
   const needsVehicleNumber = TRANSPORT_TYPES_REQUIRING_VEHICLE_NUMBER.includes(data.transportType)
 
@@ -56,9 +57,11 @@ export default function VolunteerDetailsForm() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (submittingRef.current || loading) return
     setFormError('')
     if (!validate()) return
 
+    submittingRef.current = true
     setLoading(true)
     try {
       const payload = {
@@ -68,6 +71,7 @@ export default function VolunteerDetailsForm() {
         password: data.password,
         city: data.city,
         role: 'volunteer',
+        emailVerificationToken: data.emailVerificationToken,
         availableDays: data.availableDays,
         preferredTime: data.preferredTime,
         serviceRadius: data.serviceRadius,
@@ -76,20 +80,22 @@ export default function VolunteerDetailsForm() {
         guidelinesAccepted: data.guidelinesAccepted,
       }
       const result = await authService.registerVolunteer(payload)
-      setSubmissionResult(result)
+      setSubmissionResult({ ...(result || {}), role: 'volunteer' })
+      clearDraftCredentials()
       markStepComplete('details')
-      navigate('/register/complete')
+      navigate('/register/complete', { replace: true })
     } catch (err) {
       setFormError(err.message || 'Something went wrong submitting your registration.')
     } finally {
+      submittingRef.current = false
       setLoading(false)
     }
   }
 
-  const handleBack = () => navigate('/register/role')
+  const handleBack = () => navigate('/register/role', { replace: true })
 
   return (
-    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-8 py-9">
+    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-5 sm:px-8 py-7 sm:py-9">
       <h1 className="text-xl font-bold text-ink">Volunteer Details</h1>
       <p className="text-sm text-gray-500 mt-1 mb-6">Help us set up your profile correctly.</p>
 

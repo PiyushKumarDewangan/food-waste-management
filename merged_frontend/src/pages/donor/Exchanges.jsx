@@ -49,6 +49,10 @@ export default function Exchanges() {
   const [feedbackRating, setFeedbackRating] = useState(5)
   const [feedbackComment, setFeedbackComment] = useState('')
   const [submittingActionId, setSubmittingActionId] = useState(null)
+  const [verifyInputs, setVerifyInputs] = useState({}) // { [exchangeId]: string }
+  const [verifyingId, setVerifyingId] = useState(null)
+  const [verifyErrors, setVerifyErrors] = useState({}) // { [exchangeId]: string }
+  const [verifySuccessMap, setVerifySuccessMap] = useState({}) // { [exchangeId]: string }
   const [copiedCodeId, setCopiedCodeId] = useState(null)
   const [copiedPhoneId, setCopiedPhoneId] = useState(null)
   const [phoneToast, setPhoneToast] = useState('')
@@ -83,7 +87,7 @@ export default function Exchanges() {
     }
   }, [activeTab])
 
-  // Handle donor action buttons: "Mark as Ready for Pickup", "Confirm Handover to Volunteer"
+  // Handle donor action buttons: "Mark as Ready for Pickup", etc.
   const handleUpdateStatus = async (exchangeId, nextStatus, note = '', verificationCode = '') => {
     try {
       setSubmittingActionId(exchangeId)
@@ -93,6 +97,44 @@ export default function Exchanges() {
       alert(err.message || 'Failed to update status.')
     } finally {
       setSubmittingActionId(null)
+    }
+  }
+
+  const handleVerifyHandoverCode = async (e, exchangeId, isVolunteerDelivery) => {
+    e.preventDefault()
+    const rawCode = (verifyInputs[exchangeId] || '').replace(/\D/g, '')
+    if (rawCode.length < 4) {
+      setVerifyErrors((prev) => ({
+        ...prev,
+        [exchangeId]: 'Please enter the verification code provided to you.',
+      }))
+      return
+    }
+    try {
+      setVerifyingId(exchangeId)
+      setVerifyErrors((prev) => ({ ...prev, [exchangeId]: '' }))
+      if (isVolunteerDelivery) {
+        await donorService.verifyVolunteerPickup(exchangeId, rawCode)
+        setVerifySuccessMap((prev) => ({
+          ...prev,
+          [exchangeId]: 'Volunteer pickup verified! Food is now en route to the receiver.',
+        }))
+      } else {
+        await donorService.verifyReceiverCode(exchangeId, rawCode)
+        setVerifySuccessMap((prev) => ({
+          ...prev,
+          [exchangeId]: 'Receiver verification code confirmed! Direct pickup completed.',
+        }))
+      }
+      setVerifyInputs((prev) => ({ ...prev, [exchangeId]: '' }))
+      await loadExchanges(activeTab)
+    } catch (err) {
+      setVerifyErrors((prev) => ({
+        ...prev,
+        [exchangeId]: err.response?.data?.message || err.message || 'Invalid verification code.',
+      }))
+    } finally {
+      setVerifyingId(null)
     }
   }
 
@@ -535,118 +577,157 @@ export default function Exchanges() {
                   )
                 )}
 
-                {/* Pickup Verification Code Card for Donor */}
-                {/* 1. Direct Pickup Flow */}
-                {!isVolunteerDelivery && (
+                {/* Handover Verification Section for Donor */}
+                {exchange.status !== 'cancelled' && !isVolunteerDelivery && (
                   !isCompleted ? (
-                    <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50/60 border border-emerald-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-                      <div className="flex items-center gap-3">
+                    <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50/70 border border-emerald-200/90 space-y-3 shadow-2xs">
+                      <div className="flex items-start gap-3">
                         <div className="w-10 h-10 rounded-xl bg-[#2E7D32] text-white flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
                           <KeyRound className="w-5 h-5" />
                         </div>
-                        <div>
-                          <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-xs font-bold text-gray-900">
-                              Pickup Verification Code
+                              Verify Receiver Code
                             </span>
-                            <span className="text-[10px] bg-emerald-100 text-emerald-800 font-semibold px-2 py-0.5 rounded-full">
+                            <span className="text-[10px] bg-blue-100 text-blue-800 font-semibold px-2 py-0.5 rounded-full">
                               Direct Pickup
                             </span>
                           </div>
-                          <p className="text-[11px] text-gray-600 mt-0.5">
-                            Share this 4-digit code with the receiver upon pickup to confirm physical handover.
+                          <p className="text-[11px] text-gray-600 mt-0.5 leading-relaxed">
+                            Ask the receiver for the verification code shown on their pickup card and enter it here to complete handover.
                           </p>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-                        <div className="flex items-center tracking-widest font-mono text-base font-extrabold px-3 py-1.5 rounded-xl bg-white border border-emerald-300 text-[#2E7D32] shadow-2xs">
-                          #{exchange.pickupCode}
+                      {verifyErrors[exchange._id] && (
+                        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{verifyErrors[exchange._id]}</span>
                         </div>
+                      )}
+                      {verifySuccessMap[exchange._id] && (
+                        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-100 border border-emerald-300 text-xs font-semibold text-emerald-900">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{verifySuccessMap[exchange._id]}</span>
+                        </div>
+                      )}
+
+                      <form
+                        onSubmit={(e) => handleVerifyHandoverCode(e, exchange._id, false)}
+                        className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+                      >
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={6}
+                          value={verifyInputs[exchange._id] || ''}
+                          onChange={(e) =>
+                            setVerifyInputs((prev) => ({
+                              ...prev,
+                              [exchange._id]: e.target.value.replace(/\D/g, '').slice(0, 6),
+                            }))
+                          }
+                          placeholder="Enter 6-digit receiver code"
+                          className="w-full sm:flex-1 px-3.5 py-2.5 rounded-xl bg-white border border-emerald-300 text-sm font-mono font-bold tracking-[0.25em] text-center sm:text-left text-gray-900 focus:border-[#2E7D32] focus:ring-2 focus:ring-emerald-200 outline-none"
+                        />
                         <button
-                          onClick={() => handleCopyCode(exchange.pickupCode, exchange._id)}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-gray-200 text-gray-700 hover:text-[#2E7D32] hover:bg-emerald-50 transition-colors shadow-2xs cursor-pointer text-xs font-semibold"
+                          type="submit"
+                          disabled={verifyingId === exchange._id || (verifyInputs[exchange._id] || '').length < 4}
+                          className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#2E7D32] hover:bg-[#256428] disabled:bg-emerald-300 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0 flex items-center justify-center gap-1.5"
                         >
-                          {copiedCodeId === exchange._id ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              <span className="text-emerald-700 font-bold">Copied!</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy Code</span>
-                            </>
-                          )}
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>{verifyingId === exchange._id ? 'Verifying...' : 'Verify & Complete Pickup'}</span>
                         </button>
-                      </div>
+                      </form>
                     </div>
                   ) : (
                     <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex items-center justify-between gap-3 text-xs">
                       <div className="flex items-center gap-2 text-emerald-800 font-semibold">
                         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>✓ Pickup Verified & Handover Completed</span>
+                        <span>✓ Receiver Code Verified & Direct Pickup Completed</span>
                       </div>
                       <span className="text-[11px] text-emerald-700 font-medium">Completed</span>
                     </div>
                   )
                 )}
 
-                {/* 2. Volunteer Delivery Flow */}
-                {isVolunteerDelivery && (
-                  exchange.status === 'volunteer_assigned' && exchange.volunteer ? (
-                    <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50/60 border border-emerald-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-                      <div className="flex items-center gap-3">
+                {/* 2. Volunteer Delivery Flow (Stage 1: Donor verifies Volunteer pickup code) */}
+                {exchange.status !== 'cancelled' && isVolunteerDelivery && (
+                  ['volunteer_assigned', 'awaiting_donor_pickup'].includes(exchange.status) && exchange.volunteer ? (
+                    <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50/70 border border-emerald-200/90 space-y-3 shadow-2xs">
+                      <div className="flex items-start gap-3">
                         <div className="w-10 h-10 rounded-xl bg-[#2E7D32] text-white flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
                           <KeyRound className="w-5 h-5" />
                         </div>
-                        <div>
-                          <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-xs font-bold text-gray-900">
-                              Pickup Verification Code
+                              Verify Volunteer Pickup Code
                             </span>
                             <span className="text-[10px] bg-emerald-100 text-emerald-800 font-semibold px-2 py-0.5 rounded-full">
-                              Volunteer Handover
+                              Stage 1: Donor Handover
                             </span>
                           </div>
-                          <p className="text-[11px] text-gray-600 mt-0.5">
-                            Share this 4-digit code with the volunteer courier upon pickup to confirm physical handover.
+                          <p className="text-[11px] text-gray-600 mt-0.5 leading-relaxed">
+                            Ask {volunteer.name || exchange.volunteer?.fullName || 'the arriving volunteer'} for their pickup code and verify it here before handing over the food.
                           </p>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-                        <div className="flex items-center tracking-widest font-mono text-base font-extrabold px-3 py-1.5 rounded-xl bg-white border border-emerald-300 text-[#2E7D32] shadow-2xs">
-                          #{exchange.pickupCode}
+                      {verifyErrors[exchange._id] && (
+                        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{verifyErrors[exchange._id]}</span>
                         </div>
+                      )}
+                      {verifySuccessMap[exchange._id] && (
+                        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-100 border border-emerald-300 text-xs font-semibold text-emerald-900">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{verifySuccessMap[exchange._id]}</span>
+                        </div>
+                      )}
+
+                      <form
+                        onSubmit={(e) => handleVerifyHandoverCode(e, exchange._id, true)}
+                        className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+                      >
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={6}
+                          value={verifyInputs[exchange._id] || ''}
+                          onChange={(e) =>
+                            setVerifyInputs((prev) => ({
+                              ...prev,
+                              [exchange._id]: e.target.value.replace(/\D/g, '').slice(0, 6),
+                            }))
+                          }
+                          placeholder="Enter 6-digit volunteer code"
+                          className="w-full sm:flex-1 px-3.5 py-2.5 rounded-xl bg-white border border-emerald-300 text-sm font-mono font-bold tracking-[0.25em] text-center sm:text-left text-gray-900 focus:border-[#2E7D32] focus:ring-2 focus:ring-emerald-200 outline-none"
+                        />
                         <button
-                          onClick={() => handleCopyCode(exchange.pickupCode, exchange._id)}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-gray-200 text-gray-700 hover:text-[#2E7D32] hover:bg-emerald-50 transition-colors shadow-2xs cursor-pointer text-xs font-semibold"
+                          type="submit"
+                          disabled={verifyingId === exchange._id || (verifyInputs[exchange._id] || '').length < 4}
+                          className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#2E7D32] hover:bg-[#256428] disabled:bg-emerald-300 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0 flex items-center justify-center gap-1.5"
                         >
-                          {copiedCodeId === exchange._id ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              <span className="text-emerald-700 font-bold">Copied!</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy Code</span>
-                            </>
-                          )}
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>{verifyingId === exchange._id ? 'Verifying...' : 'Confirm Volunteer Pickup'}</span>
                         </button>
-                      </div>
+                      </form>
                     </div>
-                  ) : ['picked_up_by_volunteer', 'picked_up', 'out_for_delivery', 'in_transit'].includes(exchange.status) ? (
-                    <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex items-center justify-between gap-3 text-xs">
+                  ) : ['picked_up_by_volunteer', 'picked_up', 'out_for_delivery', 'awaiting_receiver_delivery', 'in_transit'].includes(exchange.status) ? (
+                    <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 text-emerald-800 font-semibold">
                         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>Picked Up by Volunteer ({exchange.volunteerInfo?.name || exchange.volunteer?.fullName || 'Courier'})</span>
+                        <span>Picked Up by Volunteer ({exchange.volunteerInfo?.name || exchange.volunteer?.fullName || 'Courier'}) — Stage 1 Verified ✓</span>
                       </div>
                       <span className="text-[11px] text-emerald-700 font-medium">In Transit to Receiver</span>
                     </div>
                   ) : isCompleted ? (
-                    <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex items-center justify-between gap-3 text-xs">
+                    <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 text-emerald-800 font-semibold">
                         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                         <span>Delivered to Receiver & Completed ✓</span>
@@ -657,7 +738,7 @@ export default function Exchanges() {
                 )}
 
                 {/* Live Route Map (Leaflet & OpenStreetMap) */}
-                {!isCompleted && (
+                {!isCompleted && exchange.status !== 'cancelled' && (
                   <div className="space-y-2 pt-2 border-t border-gray-100">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
@@ -680,10 +761,11 @@ export default function Exchanges() {
                           ? exchange.dropoffAddress
                           : exchange.receiver?.address && !['indore'].includes(exchange.receiver.address.trim().toLowerCase())
                           ? exchange.receiver.address
-                          : 'Tikrapara, Raipur'
+                          : ''
                       }
                       volunteerName={volunteer.name || exchange.volunteer?.fullName || 'Volunteer Courier'}
-                      volunteerTransport={volunteer.transportType || 'bicycle'}
+                      volunteerTransport={volunteer.transportType || 'car'}
+                      deliveryType={exchange.deliveryType}
                       status={exchange.status}
                       height="380px"
                       showExternalNav={false}

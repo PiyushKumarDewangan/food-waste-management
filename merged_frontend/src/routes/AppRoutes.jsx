@@ -73,6 +73,7 @@ function AppRoutes() {
 
       {/* Registration Flow */}
       <Route path="/register/account" element={<Register />} />
+      <Route path="/register/verify-email" element={<Register />} />
       <Route path="/register/role" element={<Register />} />
       <Route path="/register/details" element={<Register />} />
       <Route path="/register/complete" element={<Register />} />

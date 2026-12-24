@@ -43,6 +43,7 @@ export default function ProfileNeeds() {
   const [dropoffAddress, setDropoffAddress] = useState('')
   const [about, setAbout] = useState('')
   const [coords, setCoords] = useState({ lat: null, lng: null })
+  const [pinConfirmed, setPinConfirmed] = useState(false)
 
   // Saved snapshot for Cancel functionality
   const [savedSnapshot, setSavedSnapshot] = useState({
@@ -54,6 +55,7 @@ export default function ProfileNeeds() {
     about: '',
     lat: null,
     lng: null,
+    pinConfirmed: false,
   })
 
   // Pending photo upload state
@@ -140,6 +142,7 @@ export default function ProfileNeeds() {
         const initialOrg = p.organizationName || ''
         const initialAddress = p.dropoffAddress || p.organizationAddress || ''
         const initialAbout = p.about || 'Community organization dedicated to feeding families and reducing food waste.'
+        const loadedConfirmed = Boolean(p.locationConfirmed || (p.lat != null && p.lng != null))
 
         setFullName(initialFullName)
         setEmail(initialEmail)
@@ -148,6 +151,7 @@ export default function ProfileNeeds() {
         setDropoffAddress(initialAddress)
         setAbout(initialAbout)
         setCoords({ lat: p.lat ?? null, lng: p.lng ?? null })
+        setPinConfirmed(loadedConfirmed)
 
         setSavedSnapshot({
           fullName: initialFullName,
@@ -158,6 +162,7 @@ export default function ProfileNeeds() {
           about: initialAbout,
           lat: p.lat ?? null,
           lng: p.lng ?? null,
+          pinConfirmed: loadedConfirmed,
         })
 
         if (p.capacity) {
@@ -235,6 +240,7 @@ export default function ProfileNeeds() {
     setDropoffAddress(savedSnapshot.dropoffAddress)
     setAbout(savedSnapshot.about)
     setCoords({ lat: savedSnapshot.lat ?? null, lng: savedSnapshot.lng ?? null })
+    setPinConfirmed(Boolean(savedSnapshot.pinConfirmed))
 
     // Revert photo preview
     if (previewUrl && previewUrl.startsWith('blob:')) {
@@ -276,13 +282,23 @@ export default function ProfileNeeds() {
         setPhotoFile(null)
       }
 
-      // 2. Save profile updates
+      // 2. Save profile updates with validated GPS coordinates
       let finalCoords = coords
-      if ((finalCoords.lat == null || finalCoords.lng == null) && dropoffAddress.trim()) {
-        const geo = await geocodeAddress(dropoffAddress.trim())
+      let finalConfirmed = pinConfirmed
+      const cleanAddr = dropoffAddress.trim()
+      const addrChanged = cleanAddr.toLowerCase() !== (savedSnapshot.dropoffAddress || '').trim().toLowerCase()
+
+      if ((finalCoords.lat == null || finalCoords.lng == null) && cleanAddr) {
+        const geo = await geocodeAddress(cleanAddr)
         if (geo?.lat != null && geo?.lng != null) {
           finalCoords = { lat: geo.lat, lng: geo.lng }
           setCoords(finalCoords)
+        } else if (addrChanged) {
+          setError(
+            'Could not find map coordinates for that drop-off address. Please select a suggested address or use Confirm Location Pin on the map.'
+          )
+          setSaving(false)
+          return
         }
       }
 
@@ -291,15 +307,22 @@ export default function ProfileNeeds() {
         contactPerson: fullName,
         phone,
         email,
-        dropoffAddress,
+        dropoffAddress: cleanAddr,
         about,
+        pinConfirmed: Boolean(finalConfirmed),
       }
       if (finalCoords.lat != null && finalCoords.lng != null) {
         payload.lat = finalCoords.lat
         payload.lng = finalCoords.lng
       }
 
-      await receiverService.updateProfile(payload)
+      const saveRes = await receiverService.updateProfile(payload)
+      const updatedP = saveRes?.data
+      const savedLat = updatedP?.lat ?? finalCoords.lat ?? null
+      const savedLng = updatedP?.lng ?? finalCoords.lng ?? null
+      const savedConf = Boolean(updatedP?.locationConfirmed ?? finalConfirmed)
+      setCoords({ lat: savedLat, lng: savedLng })
+      setPinConfirmed(savedConf)
 
       // Update snapshot
       setSavedSnapshot({
@@ -307,10 +330,11 @@ export default function ProfileNeeds() {
         email,
         phone,
         organizationName,
-        dropoffAddress,
-        about,
-        lat: finalCoords.lat ?? null,
-        lng: finalCoords.lng ?? null,
+        dropoffAddress: updatedP?.dropoffAddress || cleanAddr,
+        about: updatedP?.about ?? about,
+        lat: savedLat,
+        lng: savedLng,
+        pinConfirmed: savedConf,
       })
 
       if (updateUser) {
@@ -647,14 +671,17 @@ export default function ProfileNeeds() {
                   setDropoffAddress(addr)
                   if (addr !== dropoffAddress) {
                     setCoords({ lat: null, lng: null })
+                    setPinConfirmed(false)
                   }
                 }}
                 onSelectLocation={(loc) => {
                   setDropoffAddress(loc.address)
                   if (loc.lat != null && loc.lng != null) {
                     setCoords({ lat: loc.lat, lng: loc.lng })
+                    setPinConfirmed(true)
                   } else {
                     setCoords({ lat: null, lng: null })
+                    setPinConfirmed(false)
                   }
                 }}
                 disabled={!isEditing}

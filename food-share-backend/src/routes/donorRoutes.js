@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { authenticate } from '../middleware/authenticate.js'
 import { authorize } from '../middleware/authorize.js'
+import { otpVerifyRateLimiter } from '../middleware/rateLimiter.js'
 import { uploadFoodPhoto } from '../middleware/upload.js'
 import {
   getMyDonorProfile,
@@ -15,6 +16,8 @@ import {
   respondToRequest,
   getMyExchanges,
   updateExchangeStatus,
+  verifyDirectReceiverCode,
+  verifyVolunteerPickupByDonor,
   submitExchangeFeedback,
   getMyImpactStats,
   getDonorReviews,
@@ -43,9 +46,11 @@ router.delete('/me/donations/:id', deleteDonation)
 router.get('/me/requests', getMyRequests)
 router.patch('/me/requests/:id', respondToRequest)
 
-// Exchanges (with volunteer tracking!)
+// Exchanges & two-stage handover verification
 router.get('/me/exchanges', getMyExchanges)
 router.patch('/me/exchanges/:id/status', updateExchangeStatus)
+router.post('/me/exchanges/:id/verify-receiver-code', otpVerifyRateLimiter, verifyDirectReceiverCode)
+router.post('/me/exchanges/:id/verify-volunteer-pickup', otpVerifyRateLimiter, verifyVolunteerPickupByDonor)
 router.post('/me/exchanges/:id/feedback', submitExchangeFeedback)
 
 export default router

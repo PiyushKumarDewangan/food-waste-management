@@ -118,8 +118,9 @@ async function sendViaBrevo({ to, subject, html, text }) {
  * @param {string} options.subject
  * @param {string} options.html
  * @param {string} [options.text]
+ * @param {boolean} [options.suppressBodyLog]
  */
-export async function sendEmail({ to, subject, html, text }) {
+export async function sendEmail({ to, subject, html, text, suppressBodyLog = false }) {
   if (env.RESEND_API_KEY) {
     return sendViaResend({ to, subject, html, text })
   }
@@ -133,9 +134,13 @@ export async function sendEmail({ to, subject, html, text }) {
     if (env.NODE_ENV === 'production') {
       throw new Error('No email delivery provider (RESEND_API_KEY, BREVO_API_KEY, or SMTP_*) is configured.')
     }
-    // No SMTP/API configured in dev — fall back to logging so local dev keeps working.
-    logger.warn('Email provider not configured — logging email instead of sending it.')
-    logger.info(`[DEV EMAIL] To: ${to} | Subject: ${subject}\n${text || html}`)
+    // No SMTP/API configured in dev — redact sensitive OTP contents from logs.
+    logger.warn('Email provider not configured — skipping real SMTP/API send in development.')
+    if (suppressBodyLog) {
+      logger.info(`[DEV EMAIL] To: ${to} | Subject: ${subject} | [Sensitive OTP content redacted]`)
+    } else {
+      logger.info(`[DEV EMAIL] To: ${to} | Subject: ${subject}\n${text || html}`)
+    }
     return { simulated: true }
   }
 

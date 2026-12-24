@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
@@ -425,24 +426,36 @@ export default function LocationPickerModal({
   }
 
   // Confirm and save location
+  const hasValidCoords =
+    selectedCoords &&
+    Number.isFinite(Number(selectedCoords.lat)) &&
+    Number.isFinite(Number(selectedCoords.lng))
+
   const handleConfirm = () => {
-    if (isReverseGeocoding) return
-    if (!selectedCoords || selectedCoords.lat == null || selectedCoords.lng == null) {
+    if (!hasValidCoords) {
       alert('Please place a pin on the map before confirming.')
       return
     }
 
+    const lat = Number(Number(selectedCoords.lat).toFixed(6))
+    const lng = Number(Number(selectedCoords.lng).toFixed(6))
+
     let finalAddress = addressText.trim()
     if (!finalAddress || finalAddress.length < 3) {
-      finalAddress = `Pinned Location (${selectedCoords.lat.toFixed(4)}, ${selectedCoords.lng.toFixed(4)})`
+      finalAddress = `Pinned Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`
+    }
+
+    const landmark = landmarkText.trim()
+    if (landmark && !finalAddress.toLowerCase().includes(landmark.toLowerCase())) {
+      finalAddress = `${finalAddress} (${landmark})`
     }
 
     if (onConfirm) {
       onConfirm({
         address: finalAddress,
-        lat: selectedCoords.lat,
-        lng: selectedCoords.lng,
-        landmark: landmarkText.trim(),
+        lat,
+        lng,
+        landmark,
       })
     }
     onClose()
@@ -450,194 +463,189 @@ export default function LocationPickerModal({
 
   if (!isOpen) return null
 
-  return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 animate-in fade-in duration-200">
-      <div className="relative w-full max-w-3xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200 flex flex-col max-h-[92vh]">
+  const modalContent = (
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4 animate-in fade-in duration-200">
+      <div className="relative w-full max-w-3xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden border border-slate-200 flex flex-col max-h-[92dvh] sm:max-h-[90vh]">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-white">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-red-50 text-[#ea4335] flex items-center justify-center font-bold">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-slate-100 bg-white">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 shrink-0 rounded-xl bg-red-50 text-[#ea4335] flex items-center justify-center font-bold">
               <MapPin className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-800">{title}</h3>
-              <p className="text-[11px] text-slate-500">
-                Click anywhere or drag the red pin to your exact building, gate, or entrance
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-slate-800 truncate">{title}</h3>
+              <p className="text-[11px] text-slate-500 truncate">
+                Tap map or drag the red pin to your exact entrance
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            aria-label="Close location picker"
+            className="p-1.5 shrink-0 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Search Toolbar */}
-        <div className="relative px-4 py-3 bg-white border-b border-slate-100 flex flex-col gap-1.5 z-20">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
-                <Search className="w-4 h-4" />
-              </div>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={handleSearchChange}
-                onKeyDown={handleSearchKeyDown}
-                onFocus={() => {
-                  if (suggestions.length > 0) setShowSuggestions(true)
-                }}
-                placeholder="Search area, landmark, or street name in Google Maps..."
-                className="w-full pl-9 pr-16 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-[#1a73e8] focus:ring-2 focus:ring-blue-100 outline-none transition-all"
-              />
-              <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
-                {(isSearching || isGeocodingSearch) ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1a73e8]" />
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleSearchSubmit}
-                    className="px-2 py-1 rounded-lg bg-[#1a73e8] hover:bg-[#1557b0] text-white text-[10px] font-semibold transition-colors cursor-pointer"
-                    title="Search address on map"
-                  >
-                    Go
-                  </button>
+        {/* Scrollable Middle Content so Confirm Pin button is NEVER hidden */}
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
+          {/* Search Toolbar (z-30 keeps suggestions above Leaflet z-0 map container) */}
+          <div className="relative px-3.5 sm:px-4 py-2.5 sm:py-3 bg-white border-b border-slate-100 flex flex-col gap-1.5 z-30">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
+                  <Search className="w-4 h-4" />
+                </div>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={handleSearchChange}
+                  onKeyDown={handleSearchKeyDown}
+                  onFocus={() => {
+                    if (suggestions.length > 0) setShowSuggestions(true)
+                  }}
+                  placeholder="Search area, landmark, or street..."
+                  className="w-full pl-9 pr-14 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-[#1a73e8] focus:ring-2 focus:ring-blue-100 outline-none transition-all"
+                />
+                <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                  {isSearching || isGeocodingSearch ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1a73e8]" />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleSearchSubmit}
+                      className="px-2 py-1 rounded-lg bg-[#1a73e8] hover:bg-[#1557b0] text-white text-[10px] font-semibold transition-colors cursor-pointer"
+                      title="Search address on map"
+                    >
+                      Go
+                    </button>
+                  )}
+                </div>
+
+                {/* Suggestions Dropdown */}
+                {showSuggestions && suggestions.length > 0 && (
+                  <ul className="absolute top-full left-0 right-0 mt-1 max-h-52 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-2xl z-50">
+                    {suggestions.map((item, idx) => (
+                      <li
+                        key={item.placeId || idx}
+                        onClick={() => handleSelectSuggestion(item)}
+                        onMouseEnter={() => setActiveSearchIdx(idx)}
+                        className={`flex items-start gap-2 px-3 py-2 text-xs cursor-pointer transition-colors ${
+                          idx === activeSearchIdx
+                            ? 'bg-blue-50 text-[#1a73e8]'
+                            : 'text-slate-700 hover:bg-blue-50 hover:text-[#1a73e8]'
+                        }`}
+                      >
+                        <MapPin className="w-3.5 h-3.5 mt-0.5 text-[#ea4335] shrink-0" />
+                        <div className="min-w-0">
+                          <p className="font-semibold truncate">
+                            {item.mainText || item.description}
+                          </p>
+                          {item.secondaryText && (
+                            <p className="text-[10px] text-slate-400 truncate">
+                              {item.secondaryText}
+                            </p>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
                 )}
               </div>
 
-              {/* Suggestions Dropdown */}
-              {showSuggestions && suggestions.length > 0 && (
-                <ul className="absolute top-full left-0 right-0 mt-1 max-h-52 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-2xl z-50">
-                  {suggestions.map((item, idx) => (
-                    <li
-                      key={item.placeId || idx}
-                      onClick={() => handleSelectSuggestion(item)}
-                      onMouseEnter={() => setActiveSearchIdx(idx)}
-                      className={`flex items-start gap-2 px-3 py-2 text-xs cursor-pointer transition-colors ${
-                        idx === activeSearchIdx
-                          ? 'bg-blue-50 text-[#1a73e8]'
-                          : 'text-slate-700 hover:bg-blue-50 hover:text-[#1a73e8]'
-                      }`}
-                    >
-                      <MapPin className="w-3.5 h-3.5 mt-0.5 text-[#ea4335] shrink-0" />
-                      <div className="min-w-0">
-                        <p className="font-semibold truncate">
-                          {item.mainText || item.description}
-                        </p>
-                        {item.secondaryText && (
-                          <p className="text-[10px] text-slate-400 truncate">
-                            {item.secondaryText}
-                          </p>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              {/* Layer switcher */}
+              <button
+                type="button"
+                onClick={() => setActiveTileKey((prev) => (prev === 'roadmap' ? 'satellite' : 'roadmap'))}
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold border border-[#dadce0] shadow-[0_1px_3px_rgba(60,64,67,0.15)] transition-all shrink-0 cursor-pointer"
+                title={`Switch to ${activeTileKey === 'roadmap' ? 'Satellite' : 'Roadmap'} View`}
+              >
+                <Layers className="w-3.5 h-3.5 text-[#1a73e8]" />
+                <span className="hidden sm:inline capitalize">
+                  {activeTileKey === 'roadmap' ? 'Satellite' : 'Roadmap'}
+                </span>
+              </button>
+
+              {/* Locate Me */}
+              <button
+                type="button"
+                onClick={handleLocateMe}
+                disabled={locatingGps}
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-white hover:bg-blue-50 text-slate-700 hover:text-[#1a73e8] border border-[#dadce0] hover:border-blue-200 text-xs font-semibold shadow-[0_1px_3px_rgba(60,64,67,0.15)] transition-all shrink-0 cursor-pointer disabled:opacity-50"
+                title="Use current GPS location"
+              >
+                {locatingGps ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1a73e8]" />
+                ) : (
+                  <Crosshair className="w-3.5 h-3.5 text-[#1a73e8]" />
+                )}
+                <span className="hidden sm:inline">Locate Me</span>
+              </button>
+            </div>
+            {searchError && (
+              <p className="text-[11px] text-amber-700 px-1">{searchError}</p>
+            )}
+          </div>
+
+          {/* Map View (isolated z-0 stacking context) */}
+          <div className="relative z-0 w-full h-[230px] sm:h-[320px] md:h-[360px] bg-slate-100 overflow-hidden shrink-0">
+            <div
+              ref={mapContainerRef}
+              className="w-full h-full"
+              style={{ width: '100%', height: '100%' }}
+            />
+
+            {/* Coordinate Overlay Pill */}
+            <div className="absolute top-3 left-3 z-[1000] flex items-center gap-1.5 bg-white/95 text-[#202124] px-2.5 py-1 rounded-xl shadow-[0_2px_6px_rgba(60,64,67,0.3)] border border-[#dadce0] text-[11px] font-mono font-semibold">
+              <Compass className="w-3.5 h-3.5 text-[#1a73e8]" />
+              <span>
+                {selectedCoords.lat.toFixed(5)}, {selectedCoords.lng.toFixed(5)}
+              </span>
             </div>
 
-            {/* Layer switcher */}
-            <button
-              type="button"
-              onClick={() => setActiveTileKey((prev) => (prev === 'roadmap' ? 'satellite' : 'roadmap'))}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold border border-[#dadce0] shadow-[0_1px_3px_rgba(60,64,67,0.15)] transition-all shrink-0 cursor-pointer"
-              title={`Switch to ${activeTileKey === 'roadmap' ? 'Satellite' : 'Roadmap'} View`}
-            >
-              <Layers className="w-3.5 h-3.5 text-[#1a73e8]" />
-              <span className="hidden sm:inline capitalize">
-                {activeTileKey === 'roadmap' ? 'Satellite' : 'Roadmap'}
-              </span>
-            </button>
+            {/* Basemap Attribution badge */}
+            <div className="absolute top-3 right-3 z-[1000] hidden sm:flex items-center gap-1 bg-white/95 text-[#202124] px-2.5 py-1 rounded-xl shadow-[0_2px_6px_rgba(60,64,67,0.2)] border border-[#dadce0] text-[10px] font-bold">
+              <Sparkles className="w-3 h-3 text-[#1a73e8]" />
+              <span>{activeTileKey === 'satellite' ? 'Satellite View' : 'Map View'}</span>
+            </div>
 
-            {/* Locate Me */}
-            <button
-              type="button"
-              onClick={handleLocateMe}
-              disabled={locatingGps}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-blue-50 text-slate-700 hover:text-[#1a73e8] border border-[#dadce0] hover:border-blue-200 text-xs font-semibold shadow-[0_1px_3px_rgba(60,64,67,0.15)] transition-all shrink-0 cursor-pointer disabled:opacity-50"
-              title="Use current GPS location"
-            >
-              {locatingGps ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1a73e8]" />
-              ) : (
-                <Crosshair className="w-3.5 h-3.5 text-[#1a73e8]" />
-              )}
-              <span className="hidden sm:inline">Locate Me</span>
-            </button>
-          </div>
-          {searchError && (
-            <p className="text-[11px] text-amber-700 px-1">{searchError}</p>
-          )}
-        </div>
-
-        {/* Map View */}
-        <div
-          className="relative w-full bg-slate-100 overflow-hidden"
-          style={{ height: '400px', minHeight: '400px' }}
-        >
-          <div
-            ref={mapContainerRef}
-            className="w-full h-full"
-            style={{ width: '100%', height: '100%' }}
-          />
-
-          {/* Coordinate Overlay Pill */}
-          <div className="absolute top-3 left-3 z-[1000] flex items-center gap-2 bg-white/95 text-[#202124] px-3 py-1.5 rounded-xl shadow-[0_2px_6px_rgba(60,64,67,0.3)] border border-[#dadce0] text-[11px] font-mono font-semibold">
-            <Compass className="w-3.5 h-3.5 text-[#1a73e8]" />
-            <span>
-              {selectedCoords.lat.toFixed(5)}, {selectedCoords.lng.toFixed(5)}
-            </span>
+            {/* Instruction Tip */}
+            <div className="absolute bottom-3 right-3 z-[1000] hidden sm:flex items-center gap-1.5 bg-white/95 text-[#202124] px-3 py-1.5 rounded-xl shadow-[0_2px_6px_rgba(60,64,67,0.25)] border border-[#dadce0] text-[11px] font-medium">
+              <span className="w-2 h-2 rounded-full bg-[#ea4335] animate-ping" />
+              <span>Tip: Drag red pin or click map to pinpoint entrance</span>
+            </div>
           </div>
 
-          {/* Basemap Attribution badge */}
-          <div className="absolute top-3 right-3 z-[1000] flex items-center gap-1 bg-white/95 text-[#202124] px-2.5 py-1 rounded-xl shadow-[0_2px_6px_rgba(60,64,67,0.2)] border border-[#dadce0] text-[10px] font-bold">
-            <Sparkles className="w-3 h-3 text-[#1a73e8]" />
-            <span>{activeTileKey === 'satellite' ? 'Google Maps Satellite' : 'Google Maps Roadmap'}</span>
-          </div>
-
-          {/* Google Watermark */}
-          <div className="absolute bottom-2 left-2 z-[1000] text-[11px] font-bold text-[#5f6368] bg-white/80 px-2 py-0.5 rounded shadow-[0_1px_3px_rgba(60,64,67,0.2)] border border-[#dadce0]/60 pointer-events-none select-none">
-            Google
-          </div>
-
-          {/* Instruction Tip */}
-          <div className="absolute bottom-3 right-3 z-[1000] hidden sm:flex items-center gap-1.5 bg-white/95 text-[#202124] px-3 py-1.5 rounded-xl shadow-[0_2px_6px_rgba(60,64,67,0.25)] border border-[#dadce0] text-[11px] font-medium">
-            <span className="w-2 h-2 rounded-full bg-[#ea4335] animate-ping" />
-            <span>Tip: Drag red pin or click map to pinpoint entrance</span>
-          </div>
-        </div>
-
-        {/* Bottom Details & Action Bar */}
-        <div className="p-4 sm:p-5 bg-white border-t border-slate-100 flex flex-col gap-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                Verified Address
-              </label>
-              <div className="relative">
+          {/* Address & Optional Landmark Fields */}
+          <div className="p-3.5 sm:p-5 bg-white border-t border-slate-100">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Verified Address
+                  </label>
+                  {isReverseGeocoding && (
+                    <span className="text-[10px] text-[#1a73e8] font-medium flex items-center gap-1">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      Updating text...
+                    </span>
+                  )}
+                </div>
                 <input
                   type="text"
                   value={addressText}
                   onChange={(e) => setAddressText(e.target.value)}
                   placeholder="Street address..."
-                  className="w-full text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 pr-8 focus:bg-white focus:border-[#1a73e8] outline-none transition-all"
+                  className="w-full text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:bg-white focus:border-[#1a73e8] outline-none transition-all"
                 />
-                {isReverseGeocoding && (
-                  <div className="absolute right-2.5 top-1/2 -translate-y-1/2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1a73e8]" />
-                  </div>
-                )}
               </div>
-            </div>
 
-            <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                Landmark / Floor / Gate (Optional)
-              </label>
-              <div className="relative">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                  Landmark / Floor / Gate (Optional)
+                </label>
                 <input
                   type="text"
                   value={landmarkText}
@@ -648,36 +656,30 @@ export default function LocationPickerModal({
               </div>
             </div>
           </div>
+        </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleConfirm}
-              disabled={isReverseGeocoding}
-              className="flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#1a73e8] hover:bg-[#1557b0] disabled:opacity-60 text-white text-xs font-bold shadow-md shadow-blue-500/20 transition-all cursor-pointer"
-            >
-              {isReverseGeocoding ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Resolving Address...</span>
-                </>
-              ) : (
-                <>
-                  <Check className="w-4 h-4" />
-                  <span>Confirm Location Pin</span>
-                </>
-              )}
-            </button>
-          </div>
+        {/* Sticky Footer Action Bar — Always visible & reachable on mobile and desktop */}
+        <div className="shrink-0 px-4 sm:px-5 py-3 bg-white border-t border-slate-100 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2.5 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirm}
+            disabled={!hasValidCoords}
+            className="flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#1a73e8] hover:bg-[#1557b0] disabled:opacity-60 text-white text-xs font-bold shadow-md shadow-blue-500/20 transition-all cursor-pointer"
+          >
+            <Check className="w-4 h-4" />
+            <span>Confirm Location Pin</span>
+          </button>
         </div>
       </div>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent
 }

@@ -143,6 +143,27 @@ export async function reverseGeocodeCoords(lat, lng) {
   }
 }
 
+function getModeSpeedKmh(travelMode = 'DRIVE') {
+  const lowerMode = (travelMode || '').toLowerCase()
+  if (lowerMode.includes('walk')) return 5
+  if (lowerMode.includes('bicycle') || lowerMode.includes('cycling') || lowerMode === 'cycle') return 15
+  if (
+    lowerMode.includes('motorcycle') ||
+    lowerMode.includes('two_wheeler') ||
+    lowerMode.includes('electric_bike') ||
+    lowerMode.includes('scooter') ||
+    lowerMode === 'bike'
+  ) {
+    return 35
+  }
+  return 40
+}
+
+export function formatEtaDurationText(totalSeconds) {
+  const mins = Math.max(1, Math.round((Number(totalSeconds) || 0) / 60))
+  return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} min`
+}
+
 function normalizeRealisticRouteDuration(route, travelMode = 'DRIVE') {
   if (!route) return route
   const distanceKm =
@@ -152,24 +173,32 @@ function normalizeRealisticRouteDuration(route, travelMode = 'DRIVE') {
       ? Number(route.distanceMeters) / 1000
       : 0
 
-  const lowerMode = (travelMode || '').toLowerCase()
-  const maxAvgSpeedKmh = lowerMode.includes('walk')
-    ? 4.8
-    : lowerMode.includes('bike') || lowerMode.includes('bicycle')
-    ? 14
-    : lowerMode.includes('motorcycle') || lowerMode.includes('two_wheeler')
-    ? 36
-    : 35
+  const speedKmh = getModeSpeedKmh(travelMode)
+  const formulaSeconds = distanceKm > 0 ? Math.max(60, Math.round((distanceKm / speedKmh) * 3600)) : 60
+  const rawSeconds = Number(route.durationSeconds)
+  const isDrivingLike = speedKmh >= 35
+  const providerStr = (route.provider || '').toLowerCase()
+  const isGoogle = providerStr.includes('google')
 
-  const minSeconds = Math.round((distanceKm / maxAvgSpeedKmh) * 3600)
-  const durationSeconds = Math.max(60, Number(route.durationSeconds) || 0, minSeconds)
-  const mins = Math.max(1, Math.round(durationSeconds / 60))
-  const durationText = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} mins`
+  // Prefer traffic-aware Google duration; for OSRM (which routes at car driving speed),
+  // use provider duration when driving/motorcycle unless missing or unrealistically skewed,
+  // and use distance / modeSpeed for slow modes (walking / push bicycle).
+  let durationSeconds
+  if (isGoogle && Number.isFinite(rawSeconds) && rawSeconds > 0) {
+    durationSeconds = Math.max(60, Math.round(rawSeconds))
+  } else if (!route.isFallback && Number.isFinite(rawSeconds) && rawSeconds > 0 && isDrivingLike) {
+    // Bound extreme OSRM edge cases (>100 km/h average or <10 km/h gridlock artifact) while keeping real road times
+    const upperSane = distanceKm > 0 ? Math.round((distanceKm / 12) * 3600) : rawSeconds
+    const lowerSane = distanceKm > 0 ? Math.round((distanceKm / 90) * 3600) : 60
+    durationSeconds = Math.max(60, Math.min(Math.max(rawSeconds, lowerSane), Math.max(upperSane, formulaSeconds)))
+  } else {
+    durationSeconds = formulaSeconds
+  }
 
   return {
     ...route,
     durationSeconds,
-    durationText,
+    durationText: formatEtaDurationText(durationSeconds),
   }
 }
 

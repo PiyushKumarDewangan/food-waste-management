@@ -3,6 +3,7 @@ import { useLocation, Navigate } from 'react-router-dom'
 import AuthLayout from '../../components/layout/AuthLayout.jsx'
 import RegisterStepper from '../../components/auth/RegisterStepper.jsx'
 import AccountDetailsForm from '../../components/auth/AccountDetailsForm.jsx'
+import EmailVerificationForm from '../../components/auth/EmailVerificationForm.jsx'
 import RoleSelection from '../../components/auth/RoleSelection.jsx'
 import DonorDetailsForm from '../../components/auth/DonorDetailsForm.jsx'
 import ReceiverDetailsForm from '../../components/auth/ReceiverDetailsForm.jsx'
@@ -16,6 +17,10 @@ const STEP_META = {
   account: {
     stepperKey: 'account',
     left: { heading: 'Join the movement', subheading: 'Every registration brings us one step closer to a world with zero food waste.' },
+  },
+  'verify-email': {
+    stepperKey: 'verify-email',
+    left: { heading: 'Verify your email', subheading: 'Quickly confirm your inbox with a one-time code so we can keep your FoodShare account secure.' },
   },
   role: {
     stepperKey: 'role',
@@ -33,15 +38,25 @@ const STEP_META = {
 
 export default function Register() {
   const location = useLocation()
-  const { data, canAccessStep } = useRegistration()
+  const { data, canAccessStep, submissionResult } = useRegistration()
 
-  // /register/account, /register/role, /register/details, /register/complete
+  // /register/account, /register/verify-email, /register/role, /register/details, /register/complete
   const step = location.pathname.split('/register/')[1] || 'account'
   const meta = STEP_META[step] || STEP_META.account
 
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [step])
+
+  // Prevent browser Back button from returning to earlier form steps after submission
+  if (submissionResult && step !== 'complete') {
+    return <Navigate to="/register/complete" replace />
+  }
+
+  // Enforce verified email before choosing role or entering role details
+  if ((step === 'role' || step === 'details') && (!data.emailVerified || !data.emailVerificationToken)) {
+    return <Navigate to="/register/account" replace />
+  }
 
   // Guard: block direct URL access to a later step before earlier ones are done.
   if (!canAccessStep(step)) {
@@ -57,6 +72,8 @@ export default function Register() {
     switch (step) {
       case 'account':
         return <AccountDetailsForm />
+      case 'verify-email':
+        return <EmailVerificationForm />
       case 'role':
         return <RoleSelection />
       case 'details':
@@ -83,7 +100,7 @@ export default function Register() {
 // Small helper so the stepper visually marks every step before the current one
 // as completed, independent of context.completedSteps timing quirks.
 function completedStepKeys(currentStep) {
-  const order = ['account', 'role', 'details', 'complete']
+  const order = ['account', 'verify-email', 'role', 'details', 'complete']
   const index = order.indexOf(currentStep)
   return order.slice(0, index)
 }

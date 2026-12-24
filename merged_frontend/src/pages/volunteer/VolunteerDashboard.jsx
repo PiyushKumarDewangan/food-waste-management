@@ -11,6 +11,8 @@ import {
   AlertTriangle,
   ArrowRight,
   KeyRound,
+  Copy,
+  Check,
   X,
   ExternalLink,
   ShieldCheck,
@@ -49,7 +51,8 @@ export default function VolunteerDashboard() {
   const [isDispatchModalOpen, setIsDispatchModalOpen] = useState(false)
   const [isReviewsModalOpen, setIsReviewsModalOpen] = useState(false)
   const [isVerifyModalOpen, setIsVerifyModalOpen] = useState(false)
-  const [verifyDigits, setVerifyDigits] = useState(['', '', '', ''])
+  const [verifyCodeInput, setVerifyCodeInput] = useState('')
+  const [copiedCode, setCopiedCode] = useState(false)
   const [verifyLoading, setVerifyLoading] = useState(false)
   const [verifyError, setVerifyError] = useState('')
   const [dashboardAlert, setDashboardAlert] = useState('')
@@ -222,52 +225,29 @@ export default function VolunteerDashboard() {
   const activeStepIdx = activeDelivery ? getActiveStepIndex(activeDelivery.status) : 1
   const isEnRouteOrDropoff = activeStepIdx >= 3
 
-  // Verification Code entry handlers
-  const handleDigitChange = (index, value) => {
-    const clean = value.replace(/[^0-9]/g, '').slice(-1)
-    const newDigits = [...verifyDigits]
-    newDigits[index] = clean
-    setVerifyDigits(newDigits)
-    if (clean && index < 3) {
-      document.getElementById(`dash-v-digit-${index + 1}`)?.focus()
-    }
-  }
-
-  const handleDigitKeyDown = (index, e) => {
-    if (e.key === 'Backspace' && !verifyDigits[index] && index > 0) {
-      document.getElementById(`dash-v-digit-${index - 1}`)?.focus()
-    }
-  }
-
   const handleVerifyCodeSubmit = async (e) => {
     e.preventDefault()
     if (!activeDelivery) return
-    const code = verifyDigits.join('').trim()
-    if (code.length !== 4) {
-      setVerifyError('Please enter all 4 digits of the verification code.')
+    const code = verifyCodeInput.replace(/\D/g, '').trim()
+    if (code.length < 4) {
+      setVerifyError('Please enter the verification code provided by the receiver.')
       return
     }
 
     try {
       setVerifyLoading(true)
       setVerifyError('')
-      if (!isEnRouteOrDropoff) {
-        // Step 1: Donor Pickup Code
-        await volunteerService.verifyPickup(activeDelivery._id, code)
-        setDashboardAlert('Donor pickup verified! Delivery is now En Route to Receiver.')
-      } else {
-        // Step 2: Receiver Delivery Code
-        await volunteerService.verifyDelivery(activeDelivery._id, code)
-        setDashboardAlert('Receiver handover verified and delivery completed! Thank you.')
-      }
+      await volunteerService.verifyDelivery(activeDelivery._id, code)
+      setDashboardAlert('Receiver handover verified and delivery completed! Thank you.')
       setIsVerifyModalOpen(false)
-      setVerifyDigits(['', '', '', ''])
+      setVerifyCodeInput('')
       if (onRefreshCounts) onRefreshCounts()
       await loadDashboardData()
     } catch (err) {
       setVerifyError(
         err.response?.data?.message ||
-          'Invalid verification code. Please check with donor or receiver.'
+          err.message ||
+          'Invalid verification code. Please check with the receiver.'
       )
     } finally {
       setVerifyLoading(false)
@@ -624,7 +604,8 @@ export default function VolunteerDashboard() {
                 pickupAddress={activeDelivery.pickupAddress || activeDelivery.donation?.pickupAddress || activeDelivery.donor?.address || 'Donor Pickup'}
                 dropoffAddress={activeDelivery.dropoffAddress || activeDelivery.receiver?.address || 'Receiver Drop-off'}
                 volunteerName={activeDelivery.volunteerInfo?.name || 'Volunteer Courier'}
-                volunteerTransport={activeDelivery.volunteerInfo?.transportType || 'bicycle'}
+                volunteerTransport={activeDelivery.volunteerInfo?.transportType || 'car'}
+                deliveryType={activeDelivery.deliveryType || 'volunteer_delivery'}
                 status={activeDelivery.status}
                 height="320px"
                 showExternalNav={true}
@@ -770,13 +751,17 @@ export default function VolunteerDashboard() {
                 <button
                   onClick={() => {
                     setVerifyError('')
-                    setVerifyDigits(['', '', '', ''])
+                    setVerifyCodeInput('')
                     setIsVerifyModalOpen(true)
                   }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2E7D32] text-white text-xs font-bold hover:bg-[#256828] transition-colors shadow-xs cursor-pointer"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
-                  <span>Manage Run & Verify Code</span>
+                  <span>
+                    {isEnRouteOrDropoff
+                      ? 'Verify Delivery Code'
+                      : 'Show Pickup Code'}
+                  </span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -854,7 +839,7 @@ export default function VolunteerDashboard() {
         onClose={() => setIsReviewsModalOpen(false)}
       />
 
-      {/* Code Verification Modal */}
+      {/* Code Verification Modal (Stage 1 Show Pickup Code | Stage 2 Verify Receiver Code) */}
       {isVerifyModalOpen && activeDelivery && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
           <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl border border-gray-100 space-y-5 animate-in fade-in zoom-in-95 duration-200">
@@ -865,7 +850,9 @@ export default function VolunteerDashboard() {
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-gray-900">
-                    {isEnRouteOrDropoff ? 'Verify Receiver Delivery Code' : 'Verify Donor Pickup Code'}
+                    {isEnRouteOrDropoff
+                      ? 'Stage 2: Verify Receiver Delivery Code'
+                      : 'Stage 1: Your Pickup Verification Code'}
                   </h3>
                   <p className="text-[11px] text-gray-500">
                     Order #{activeDelivery.orderNo || activeDelivery._id.slice(-6).toUpperCase()}
@@ -881,51 +868,35 @@ export default function VolunteerDashboard() {
               </button>
             </div>
 
-            <p className="text-xs text-gray-600 leading-relaxed">
-              {isEnRouteOrDropoff
-                ? 'Ask the receiver for their 4-digit handover code upon delivering the food package.'
-                : 'Ask the donor for their 4-digit pickup code when collecting the food containers.'}
-            </p>
+            {!isEnRouteOrDropoff ? (
+              <div className="space-y-4">
+                <p className="text-xs text-gray-600 leading-relaxed">
+                  Share this code with the Donor when you arrive to pick up the food. The Donor enters it on their screen to confirm handover.
+                </p>
 
-            {verifyError && (
-              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
-                <span>{verifyError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleVerifyCodeSubmit} className="space-y-4">
-              <div className="flex justify-center gap-3 py-1">
-                {verifyDigits.map((digit, idx) => (
-                  <input
-                    key={idx}
-                    id={`dash-v-digit-${idx}`}
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={1}
-                    value={digit}
-                    onChange={(e) => handleDigitChange(idx, e.target.value)}
-                    onKeyDown={(e) => handleDigitKeyDown(idx, e)}
-                    className="w-12 h-14 text-center text-2xl font-bold rounded-2xl border border-gray-300 focus:border-[#2E7D32] focus:ring-2 focus:ring-[#2E7D32]/20 outline-none transition-all"
-                  />
-                ))}
-              </div>
-
-              <div className="flex flex-col gap-2 pt-2">
-                <button
-                  type="submit"
-                  disabled={verifyLoading || verifyDigits.join('').length !== 4}
-                  className="w-full py-3 rounded-xl bg-[#2E7D32] hover:bg-[#256828] text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>
-                    {verifyLoading
-                      ? 'Validating Code...'
-                      : isEnRouteOrDropoff
-                      ? 'Confirm & Complete Handover'
-                      : 'Confirm Food Pickup'}
-                  </span>
-                </button>
+                {activeDelivery.pickupVerificationCode ? (
+                  <div className="p-4 rounded-2xl border-2 border-dashed border-[#2E7D32]/50 bg-emerald-50/40 flex flex-col sm:flex-row items-center justify-between gap-3">
+                    <span className="text-2xl sm:text-3xl font-extrabold text-[#2E7D32] tracking-[0.2em] font-mono">
+                      #{activeDelivery.pickupVerificationCode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(activeDelivery.pickupVerificationCode)
+                        setCopiedCode(true)
+                        setTimeout(() => setCopiedCode(false), 2000)
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 cursor-pointer shrink-0"
+                    >
+                      {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedCode ? 'Copied!' : 'Copy Code'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-medium">
+                    Open My Deliveries to refresh and view your Stage 1 pickup code.
+                  </div>
+                )}
 
                 <button
                   type="button"
@@ -933,13 +904,63 @@ export default function VolunteerDashboard() {
                     setIsVerifyModalOpen(false)
                     navigate('/volunteer/deliveries')
                   }}
-                  className="w-full py-2.5 rounded-xl border border-gray-200 text-gray-700 hover:bg-gray-50 text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full py-2.5 rounded-xl bg-[#2E7D32] hover:bg-[#256828] text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <ExternalLink className="w-3.5 h-3.5 text-gray-500" />
-                  <span>Open Full Route in My Deliveries</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open Full Run in My Deliveries</span>
                 </button>
               </div>
-            </form>
+            ) : (
+              <>
+                <p className="text-xs text-gray-600 leading-relaxed">
+                  Ask the receiver for the verification code displayed on their screen upon delivering the food package.
+                </p>
+
+                {verifyError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
+                    <span>{verifyError}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleVerifyCodeSubmit} className="space-y-4">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    autoFocus
+                    value={verifyCodeInput}
+                    onChange={(e) => setVerifyCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Enter 6-digit receiver code"
+                    className="w-full px-4 py-3 text-center font-mono text-xl sm:text-2xl font-extrabold tracking-[0.25em] rounded-2xl border border-emerald-300 focus:border-[#2E7D32] focus:ring-2 focus:ring-[#2E7D32]/20 outline-none transition-all"
+                  />
+
+                  <div className="flex flex-col gap-2 pt-2">
+                    <button
+                      type="submit"
+                      disabled={verifyLoading || verifyCodeInput.length < 4}
+                      className="w-full py-3 rounded-xl bg-[#2E7D32] hover:bg-[#256828] text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>{verifyLoading ? 'Validating Code...' : 'Confirm & Complete Handover'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsVerifyModalOpen(false)
+                        navigate('/volunteer/deliveries')
+                      }}
+                      className="w-full py-2.5 rounded-xl border border-gray-200 text-gray-700 hover:bg-gray-50 text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 text-gray-500" />
+                      <span>Open Full Route in My Deliveries</span>
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
           </div>
         </div>
       )}

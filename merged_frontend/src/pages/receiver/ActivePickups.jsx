@@ -42,14 +42,21 @@ export default function ActivePickups() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  // Modals state
+  // Modals & local UI state
   const [rateModalOrder, setRateModalOrder] = useState(null)
   const [issueModalOrder, setIssueModalOrder] = useState(null)
-  const [verifyModalOrder, setVerifyModalOrder] = useState(null)
   const [submittingRating, setSubmittingRating] = useState(false)
   const [submittingIssue, setSubmittingIssue] = useState(false)
+  const [copiedCodeId, setCopiedCodeId] = useState(null)
   const [toastMessage, setToastMessage] = useState('')
   const [phoneModal, setPhoneModal] = useState(null)
+
+  const handleCopyCode = (code, id) => {
+    if (!code) return
+    navigator.clipboard?.writeText(code)
+    setCopiedCodeId(id)
+    setTimeout(() => setCopiedCodeId(null), 2000)
+  }
 
   const loadPickups = async (tab = activeTab, silent = false) => {
     try {
@@ -74,7 +81,7 @@ export default function ActivePickups() {
   // Initial fetch and silent polling every 10 seconds for live order status updates
   useEffect(() => {
     loadPickups(activeTab, false)
-    if (activeTab === 'active') {
+    if (activeTab === 'in_progress') {
       const interval = setInterval(() => {
         loadPickups(activeTab, true)
       }, 10000)
@@ -247,29 +254,16 @@ export default function ActivePickups() {
                 setTimeout(() => setToastMessage(''), 4000)
               }}
               isCompletedTab={activeTab === 'completed'}
+              copiedCodeId={copiedCodeId}
+              onCopyCode={handleCopyCode}
               onMarkReceived={() => handleMarkReceived(pickup._id)}
               onRate={() => setRateModalOrder(pickup)}
               onReportIssue={() => setIssueModalOrder(pickup)}
-              onOpenVerifyPickup={() => setVerifyModalOrder(pickup)}
               onOpenPhoneModal={setPhoneModal}
             />
           ))}
         </div>
       )}
-
-      {/* Verify Pickup Modal for Direct Pickup */}
-      <VerifyPickupModal
-        order={verifyModalOrder}
-        isOpen={Boolean(verifyModalOrder)}
-        onClose={() => setVerifyModalOrder(null)}
-        onVerified={async () => {
-          setToastMessage('Pickup verified successfully! Order completed and moved to Completed tab.')
-          setTimeout(() => setToastMessage(''), 5000)
-          if (refreshBadges) refreshBadges()
-          setActiveTab('completed')
-          await loadPickups('completed')
-        }}
-      />
 
       {/* Rate & Feedback Modal */}
       <RateModal
@@ -307,10 +301,11 @@ function PickupCard({
   isMobile,
   onCopyPhone,
   isCompletedTab,
+  copiedCodeId,
+  onCopyCode,
   onMarkReceived,
   onRate,
   onReportIssue,
-  onOpenVerifyPickup,
   onOpenPhoneModal,
 }) {
   const isVolunteer = pickup.deliveryType === 'volunteer_delivery'
@@ -457,17 +452,43 @@ function PickupCard({
             </div>
           )}
 
-          {/* Delivery Code Box (Receiver's code to share with courier upon arrival) */}
-          {['picked_up_by_volunteer', 'picked_up', 'out_for_delivery', 'in_transit'].includes(pickup.status) && (pickup.deliveryCode || pickup.handoverCode) && (
-            <div className="p-4 rounded-xl border-2 border-dashed border-[#2E7D32]/50 bg-[#E8F5E9]/30 text-center space-y-1">
-              <p className="text-[11px] font-semibold text-emerald-800 uppercase tracking-wider">
-                Delivery Verification Code
-              </p>
-              <p className="text-2xl sm:text-3xl font-extrabold text-[#2E7D32] tracking-wider font-mono">
-                #{pickup.deliveryCode || pickup.handoverCode}
-              </p>
-              <p className="text-[11px] text-gray-500">
-                Share this code with the volunteer when your food arrives.
+          {/* Delivery Verification Code Card (Stage 2: Receiver shares ONLY with Volunteer upon food arrival) */}
+          {!['completed', 'delivered', 'cancelled'].includes(pickup.status) && (pickup.deliveryCode || pickup.handoverCode) && (
+            <div className="p-4 rounded-xl border-2 border-dashed border-[#2E7D32]/50 bg-[#E8F5E9]/35 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-bold text-emerald-900 uppercase tracking-wider">
+                  Your Delivery Verification Code
+                </p>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                  {['picked_up_by_volunteer', 'picked_up', 'out_for_delivery', 'awaiting_receiver_delivery', 'in_transit'].includes(pickup.status) || pickup.verificationStatus?.pickupVerified
+                    ? 'Food Picked Up — Share on Arrival'
+                    : 'Awaiting Volunteer Pickup'}
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+                <p className="text-2xl sm:text-3xl font-extrabold text-[#2E7D32] tracking-[0.2em] font-mono">
+                  #{pickup.deliveryCode || pickup.handoverCode}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onCopyCode?.(pickup.deliveryCode || pickup.handoverCode, pickup._id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-emerald-200 text-xs font-semibold text-gray-700 hover:text-[#2E7D32] hover:bg-emerald-50 cursor-pointer shrink-0"
+                >
+                  {copiedCodeId === pickup._id ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span className="text-emerald-700 font-bold">Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Code</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="text-[11px] text-gray-600 leading-relaxed">
+                Share this verification code <strong>ONLY with the Volunteer</strong> when your food arrives to complete delivery.
               </p>
             </div>
           )}
@@ -494,30 +515,51 @@ function PickupCard({
             </div>
           </div>
 
-          {pickup.status !== 'completed' ? (
+          {!['completed', 'delivered', 'cancelled'].includes(pickup.status) ? (
             <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/50 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-gray-900">Direct Food Collection</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-gray-900">Your Pickup Verification Code</span>
                 <span className="text-[10px] font-semibold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
                   Self-Pickup
                 </span>
               </div>
-              <p className="text-xs text-gray-600">
-                When you arrive at the donor's location, ask the donor for their 4-digit pickup code and verify it below to confirm collection.
+
+              {(pickup.deliveryCode || pickup.handoverCode) && (
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 rounded-xl bg-white border-2 border-dashed border-[#2E7D32]/50">
+                  <span className="text-2xl sm:text-3xl font-extrabold text-[#2E7D32] tracking-[0.2em] font-mono">
+                    #{pickup.deliveryCode || pickup.handoverCode}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onCopyCode?.(pickup.deliveryCode || pickup.handoverCode, pickup._id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer shrink-0"
+                  >
+                    {copiedCodeId === pickup._id ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Code</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              <p className="text-xs text-gray-600 leading-relaxed">
+                Show this code to the donor when you arrive at the pickup location so they can verify and complete the handover.
               </p>
+
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={onOpenVerifyPickup}
-                  className="px-5 py-2.5 rounded-xl bg-[#2E7D32] hover:bg-[#1B5E20] text-white text-xs font-bold transition-colors shadow-2xs cursor-pointer flex items-center justify-center gap-2"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  <span>Verify Pickup</span>
-                </button>
                 <button
                   type="button"
                   onClick={() => {
-                    const dPhone = pickup.donorPhone || '+91 98200 44321'
+                    const dPhone = pickup.donorPhone || ''
                     const dName = pickup.donor || 'Donor Partner'
+                    if (!dPhone) return
                     if (onOpenPhoneModal) {
                       onOpenPhoneModal({
                         isOpen: true,
@@ -528,30 +570,31 @@ function PickupCard({
                       })
                     }
                   }}
-                  className="px-4 py-2.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+                  disabled={!pickup.donorPhone}
+                  className="px-4 py-2.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 disabled:opacity-50 text-xs font-semibold text-gray-700 flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
                   title="Call or copy donor phone number"
                 >
                   <Phone className="w-3.5 h-3.5 text-[#2E7D32]" />
-                  <span>Call Donor</span>
+                  <span>{pickup.donorPhone ? 'Call Donor' : 'Phone Unavailable'}</span>
                 </button>
               </div>
             </div>
-          ) : (
+          ) : pickup.status === 'completed' ? (
             <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/50 text-center space-y-1">
               <p className="text-xs font-bold text-emerald-800 flex items-center justify-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                 Pickup Verified & Collected ✓
               </p>
               <p className="text-[11px] text-gray-500">
-                Handover was successfully verified with the donor.
+                Handover was successfully verified by the donor.
               </p>
             </div>
-          )}
+          ) : null}
         </div>
       )}
 
       {/* Live Map Tracking for In-Progress Pickups */}
-      {!isCompletedTab && (
+      {!isCompletedTab && pickup.status !== 'cancelled' && (
         <div className="space-y-2 pt-2 border-t border-gray-100">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
@@ -569,7 +612,8 @@ function PickupCard({
             pickupAddress={pickup.pickupAddress}
             dropoffAddress={pickup.dropoffAddress || 'Your Registered Shelter'}
             volunteerName={pickup.courier?.name || 'Volunteer Courier'}
-            volunteerTransport={pickup.courier?.transport || 'bicycle'}
+            volunteerTransport={pickup.courier?.transport || 'car'}
+            deliveryType={pickup.deliveryType}
             status={pickup.status}
             height="380px"
             showExternalNav={!isVolunteer}
@@ -685,106 +729,6 @@ function Stepper({ steps, currentStep = 4 }) {
             </div>
           )
         })}
-      </div>
-    </div>
-  )
-}
-
-function VerifyPickupModal({ order, isOpen, onClose, onVerified }) {
-  const [code, setCode] = useState('')
-  const [error, setError] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-
-  if (!isOpen || !order) return null
-
-  const handleSubmit = async (e) => {
-    e.preventDefault()
-    try {
-      setSubmitting(true)
-      setError('')
-      await receiverService.verifyDirectPickup(order._id, code)
-      setCode('')
-      onVerified()
-      onClose()
-    } catch (err) {
-      const msg =
-        err.response?.data?.message ||
-        err.message ||
-        'Incorrect verification code. Please ask the donor for the correct code.'
-      setError(msg)
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
-      <div className="bg-white rounded-2xl p-6 max-w-sm w-full space-y-4 shadow-xl border border-gray-100">
-        <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-[#2E7D32] flex items-center justify-center font-bold">
-              <KeyRound className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-base font-bold text-gray-900">Verify Pickup</h3>
-              <p className="text-xs text-gray-500">Confirm physical food handover</p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {error && (
-          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <div className="text-center space-y-1">
-          <p className="text-xs font-semibold text-gray-700">
-            Ask the donor for the 4-digit pickup code.
-          </p>
-          <p className="text-[11px] text-gray-400">
-            {getCombinedFoodTitle(order)} · {order.donor}
-          </p>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <input
-              type="text"
-              maxLength={4}
-              required
-              autoFocus
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ''))}
-              placeholder="_ _ _ _"
-              className="w-full tracking-widest text-center font-mono text-3xl font-extrabold py-3 px-3 rounded-xl border-2 border-emerald-300 focus:border-[#2E7D32] focus:ring-2 focus:ring-emerald-100 outline-hidden bg-emerald-50/20 text-[#2E7D32]"
-            />
-          </div>
-
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-gray-100">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-xl border border-gray-200 text-xs font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting || code.length !== 4}
-              className="px-5 py-2.5 rounded-xl bg-[#2E7D32] hover:bg-[#1B5E20] text-white text-xs font-bold shadow-xs disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
-            >
-              {submitting ? 'Verifying...' : 'Verify Pickup'}
-            </button>
-          </div>
-        </form>
       </div>
     </div>
   )

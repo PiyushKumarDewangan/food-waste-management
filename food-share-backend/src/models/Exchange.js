@@ -8,12 +8,16 @@ const timelineEntrySchema = new mongoose.Schema(
       enum: [
         'accepted',
         'ready_for_pickup',
+        'awaiting_receiver_pickup',
         'searching_for_volunteer',
         'volunteer_assigned',
+        'awaiting_donor_pickup',
         'picked_up_by_volunteer',
         'picked_up',
         'out_for_delivery',
+        'awaiting_receiver_delivery',
         'in_transit',
+        'receiver_handover_verified',
         'completed',
         'cancelled',
       ],
@@ -28,7 +32,7 @@ const timelineEntrySchema = new mongoose.Schema(
     },
     actor: {
       type: String,
-      enum: ['Donor', 'Receiver', 'Volunteer', 'System'],
+      enum: ['Donor', 'Receiver', 'Volunteer', 'Admin', 'System'],
       default: 'System',
     },
     note: {
@@ -138,12 +142,16 @@ const exchangeSchema = new mongoose.Schema(
       enum: [
         'accepted',
         'ready_for_pickup',
+        'awaiting_receiver_pickup',
         'searching_for_volunteer',
         'volunteer_assigned',
+        'awaiting_donor_pickup',
         'picked_up_by_volunteer',
         'picked_up',
         'out_for_delivery',
+        'awaiting_receiver_delivery',
         'in_transit',
+        'receiver_handover_verified',
         'completed',
         'cancelled',
       ],
@@ -184,15 +192,43 @@ const exchangeSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
-    // Pickup Code (Donor -> Volunteer OR Donor -> Receiver)
+    // Structured two-stage verification state (hashed + AES-GCM encrypted, excluded from default projections)
+    verification: {
+      pickup: {
+        codeHash: { type: String, default: null, select: false },
+        codeEncrypted: { type: String, default: null, select: false },
+        generatedAt: { type: Date, default: null },
+        expiresAt: { type: Date, default: null },
+        attempts: { type: Number, default: 0 },
+        maxAttempts: { type: Number, default: 5 },
+        lockedUntil: { type: Date, default: null },
+        verified: { type: Boolean, default: false },
+        verifiedAt: { type: Date, default: null },
+        verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      },
+      delivery: {
+        codeHash: { type: String, default: null, select: false },
+        codeEncrypted: { type: String, default: null, select: false },
+        generatedAt: { type: Date, default: null },
+        expiresAt: { type: Date, default: null },
+        attempts: { type: Number, default: 0 },
+        maxAttempts: { type: Number, default: 5 },
+        lockedUntil: { type: Date, default: null },
+        verified: { type: Boolean, default: false },
+        verifiedAt: { type: Date, default: null },
+        verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      },
+    },
+    // Legacy OTP fields (kept select:false for safe backward compatibility during transition)
     pickupCode: {
       type: String,
-      default: () => Math.floor(1000 + Math.random() * 9000).toString(),
+      default: null,
+      select: false,
     },
-    // Delivery Code (Volunteer -> Receiver; null for direct pickup)
     deliveryCode: {
       type: String,
       default: null,
+      select: false,
     },
     pickedUpAt: {
       type: Date,
@@ -219,6 +255,7 @@ const exchangeSchema = new mongoose.Schema(
     handoverCodeEntered: {
       type: String,
       default: '',
+      select: false,
     },
     timeline: [timelineEntrySchema],
     feedback: {

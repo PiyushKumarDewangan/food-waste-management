@@ -99,7 +99,6 @@ export default function AddressAutocompleteInput({
         const resolvedAddress = details.address || selectedText
         setInputValue(resolvedAddress)
         setHasVerifiedCoords(true)
-        if (onChange) onChange(resolvedAddress)
         if (onSelectLocation) {
           onSelectLocation({
             address: resolvedAddress,
@@ -152,7 +151,6 @@ export default function AddressAutocompleteInput({
         setHasVerifiedCoords(true)
         setLocating(false)
         setInputValue(addressText)
-        if (onChange) onChange(addressText)
         if (onSelectLocation) {
           onSelectLocation({
             address: addressText,
@@ -165,7 +163,7 @@ export default function AddressAutocompleteInput({
       (err) => {
         setLocating(false)
         console.warn('Geolocation error:', err.message)
-        alert('Could not retrieve current location. Please enter your address manually.')
+        alert('Could not retrieve current location. Please allow location permission or drop a pin on the map.')
       },
       { timeout: 10000, enableHighAccuracy: true }
     )
@@ -205,7 +203,6 @@ export default function AddressAutocompleteInput({
   const handleConfirmPinLocation = ({ address, lat, lng }) => {
     setInputValue(address)
     setHasVerifiedCoords(true)
-    if (onChange) onChange(address)
     if (onSelectLocation) {
       onSelectLocation({
         address,
@@ -219,14 +216,14 @@ export default function AddressAutocompleteInput({
   return (
     <div ref={containerRef} className={`relative flex flex-col gap-1.5 ${className}`}>
       {label && (
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
             {label} {required && <span className="text-red-500">*</span>}
           </label>
-          {hasVerifiedCoords && (
+          {hasVerifiedCoords && currentCoords?.lat != null && currentCoords?.lng != null && (
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
               <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-              Verified GPS Coordinates
+              Pin Confirmed ({Number(currentCoords.lat).toFixed(4)}, {Number(currentCoords.lng).toFixed(4)})
             </span>
           )}
         </div>

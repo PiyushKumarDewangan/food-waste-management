@@ -29,4 +29,28 @@ export const loginRateLimiter = rateLimit({
   },
 })
 
+export const otpVerifyRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    statusCode: 429,
+    message: 'Too many verification attempts. Please wait a few minutes before retrying.',
+  },
+})
+
+export const emailOtpSendRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    statusCode: 429,
+    message: 'Too many verification code requests. Please wait a few minutes before retrying.',
+  },
+})
+
 export default authRateLimiter

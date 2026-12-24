@@ -137,7 +137,7 @@ export async function geocodeAddress(address) {
         cleanAddr
       )}&key=${apiKey}`
 
-      const geoRes = await fetch(geoUrl)
+      const geoRes = await fetch(geoUrl, { signal: AbortSignal.timeout(8000) })
       if (geoRes.ok) {
         const geoData = await geoRes.json()
         if (geoData.status === 'OK' && geoData.results && geoData.results.length > 0) {
@@ -178,6 +178,7 @@ export async function geocodeAddress(address) {
         body: JSON.stringify({
           textQuery: cleanAddr,
         }),
+        signal: AbortSignal.timeout(8000),
       })
 
       if (placesRes.ok) {
@@ -205,6 +206,7 @@ export async function geocodeAddress(address) {
     )}`
     const osmRes = await fetch(osmSearchUrl, {
       headers: { 'User-Agent': 'FoodShare-App/1.0 (contact@foodshare.local)' },
+      signal: AbortSignal.timeout(8000),
     })
     if (osmRes.ok) {
       const osmData = await osmRes.json()
@@ -233,24 +235,45 @@ export async function geocodeAddress(address) {
 }
 
 /**
- * Ensures saved profile coordinates actually match the entered address
- * (e.g. prevents stale laptop Sector 4 GPS coords from sticking to a Sector 10 or Raipur address).
+ * Validates lat/lng pairs strictly. Rejects non-finite values, out-of-range
+ * coordinates, and sentinel (0, 0). Returns normalized numeric { lat, lng } or null.
  */
-export async function ensureAccurateProfileCoords(address, lat, lng) {
-  const hasCoords = lat != null && lng != null && !isNaN(Number(lat)) && !isNaN(Number(lng))
-  const nLat = hasCoords ? Number(lat) : null
-  const nLng = hasCoords ? Number(lng) : null
+export function validateLatLng(lat, lng) {
+  if (lat === null || lat === undefined || lng === null || lng === undefined || lat === '' || lng === '') {
+    return null
+  }
+  const nLat = Number(lat)
+  const nLng = Number(lng)
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return null
+  if (nLat < -90 || nLat > 90 || nLng < -180 || nLng > 180) return null
+  if (Math.abs(nLat) < 1e-6 && Math.abs(nLng) < 1e-6) return null
+  return { lat: Number(nLat.toFixed(6)), lng: Number(nLng.toFixed(6)) }
+}
+
+/**
+ * Ensures saved profile coordinates match the entered address when coordinates
+ * are missing or auto-detected, while preserving user-confirmed map pins.
+ */
+export async function ensureAccurateProfileCoords(address, lat, lng, options = {}) {
+  const { trustPinnedCoords = false } = options
+  const valid = validateLatLng(lat, lng)
   const cleanAddr = typeof address === 'string' ? address.trim() : ''
 
   if (!cleanAddr) {
-    return hasCoords ? { lat: nLat, lng: nLng, updated: false } : null
+    return valid ? { lat: valid.lat, lng: valid.lng, updated: false } : null
   }
 
-  if (!hasCoords) {
+  if (!valid) {
     const geo = await geocodeAddress(cleanAddr)
     return geo ? { lat: geo.lat, lng: geo.lng, updated: true } : null
   }
 
+  if (trustPinnedCoords) {
+    return { lat: valid.lat, lng: valid.lng, updated: false }
+  }
+
+  const nLat = valid.lat
+  const nLng = valid.lng
   const lower = cleanAddr.toLowerCase()
   const isNearSector4 = calculateDistanceKm(nLat, nLng, 21.1923, 81.3585) <= 1.0
   const mentionsSector4 =
@@ -266,18 +289,106 @@ export async function ensureAccurateProfileCoords(address, lat, lng) {
     ((lower.includes('raipur') || lower.includes('tikrapara') || lower.includes('pujari nagar')) && nLng < 81.5) ||
     ((lower.includes('bhilai') || lower.includes('durg')) && nLng > 81.55)
 
-  // Always verify against geocoded coordinates so any changed profile address updates stale lat/lng
-  const geo = await geocodeAddress(cleanAddr)
-  if (geo && geo.lat != null && geo.lng != null) {
-    const diffKm = calculateDistanceKm(nLat, nLng, geo.lat, geo.lng)
-    const suspectSector4 = isNearSector4 && !mentionsSector4
-    const thresholdKm = suspectSector4 || mentionsDifferentSector || isCityMismatch ? 0.5 : 1.5
-    if (diffKm != null && diffKm > thresholdKm) {
-      return { lat: geo.lat, lng: geo.lng, updated: true }
+  // Verify against geocoded coordinates only if stale city/sector mismatch is detected
+  if (isNearSector4 && !mentionsSector4) {
+    const geo = await geocodeAddress(cleanAddr)
+    if (geo && geo.lat != null && geo.lng != null) {
+      const diffKm = calculateDistanceKm(nLat, nLng, geo.lat, geo.lng)
+      if (diffKm != null && diffKm > 0.5) {
+        return { lat: geo.lat, lng: geo.lng, updated: true }
+      }
+    }
+  } else if (mentionsDifferentSector || isCityMismatch) {
+    const geo = await geocodeAddress(cleanAddr)
+    if (geo && geo.lat != null && geo.lng != null) {
+      const diffKm = calculateDistanceKm(nLat, nLng, geo.lat, geo.lng)
+      if (diffKm != null && diffKm > 1.5) {
+        return { lat: geo.lat, lng: geo.lng, updated: true }
+      }
     }
   }
 
   return { lat: nLat, lng: nLng, updated: false }
+}
+
+/**
+ * Shared profile coordinate resolver for Donor, Receiver, and Volunteer updates.
+ * - Rejects explicitly invalid non-null coordinates with a clear error.
+ * - Preserves user-confirmed map pin coordinates without overriding them.
+ * - Geocodes when address changes without coordinates; never overwrites valid DB
+ *   coordinates with null, zero, or stale coordinates when geocoding fails.
+ */
+export async function resolveProfileLocationUpdate({
+  existingAddress = '',
+  existingLat = null,
+  existingLng = null,
+  existingConfirmed = false,
+  newAddress,
+  lat,
+  lng,
+  pinConfirmed = false,
+  requireCoordsOnAddressChange = false,
+}) {
+  const cleanAddress = newAddress !== undefined ? String(newAddress || '').trim() : String(existingAddress || '').trim()
+  const addressChanged =
+    newAddress !== undefined &&
+    cleanAddress.toLowerCase() !== String(existingAddress || '').trim().toLowerCase()
+
+  const explicitCoordsProvided =
+    lat !== undefined && lat !== null && lat !== '' && lng !== undefined && lng !== null && lng !== ''
+
+  if (explicitCoordsProvided) {
+    const valid = validateLatLng(lat, lng)
+    if (!valid) {
+      return { error: 'Invalid latitude or longitude coordinates. Please pick a valid location on the map.' }
+    }
+    const shouldTrustPin = Boolean(pinConfirmed) || existingConfirmed || addressChanged
+    const resolved = await ensureAccurateProfileCoords(cleanAddress, valid.lat, valid.lng, {
+      trustPinnedCoords: shouldTrustPin,
+    })
+    return {
+      address: cleanAddress,
+      lat: resolved?.lat ?? valid.lat,
+      lng: resolved?.lng ?? valid.lng,
+      locationConfirmed: Boolean(pinConfirmed) || Boolean(resolved && !resolved.updated),
+    }
+  }
+
+  // No explicit coords supplied (e.g., user edited address text directly or left address unchanged)
+  if (!cleanAddress) {
+    return {
+      address: '',
+      lat: existingLat ?? null,
+      lng: existingLng ?? null,
+      locationConfirmed: Boolean(existingConfirmed),
+    }
+  }
+
+  if (addressChanged || !validateLatLng(existingLat, existingLng)) {
+    const geo = await geocodeAddress(cleanAddress)
+    if (geo && validateLatLng(geo.lat, geo.lng)) {
+      return {
+        address: cleanAddress,
+        lat: Number(Number(geo.lat).toFixed(6)),
+        lng: Number(Number(geo.lng).toFixed(6)),
+        locationConfirmed: false,
+      }
+    }
+    if (addressChanged && requireCoordsOnAddressChange) {
+      return {
+        error:
+          'Could not find exact map coordinates for that address. Please select a suggested address or use Confirm Location Pin on the map.',
+      }
+    }
+  }
+
+  const existingValid = validateLatLng(existingLat, existingLng)
+  return {
+    address: cleanAddress,
+    lat: existingValid ? existingValid.lat : null,
+    lng: existingValid ? existingValid.lng : null,
+    locationConfirmed: Boolean(existingConfirmed && existingValid),
+  }
 }
 
 /**
@@ -298,7 +409,7 @@ export async function reverseGeocodeCoords(lat, lng) {
   if (apiKey) {
     try {
       const gUrl = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${nLat},${nLng}&key=${apiKey}`
-      const res = await fetch(gUrl)
+      const res = await fetch(gUrl, { signal: AbortSignal.timeout(8000) })
       if (res.ok) {
         const data = await res.json()
         if (data.status === 'OK' && data.results && data.results.length > 0) {
@@ -321,6 +432,7 @@ export async function reverseGeocodeCoords(lat, lng) {
     const osmUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=en&lat=${nLat}&lon=${nLng}`
     const res = await fetch(osmUrl, {
       headers: { 'User-Agent': 'FoodShare-App/1.0 (contact@foodshare.local)' },
+      signal: AbortSignal.timeout(8000),
     })
     if (res.ok) {
       const data = await res.json()
@@ -373,6 +485,7 @@ export async function getPlaceAutocomplete(input) {
         body: JSON.stringify({
           input: trimmed,
         }),
+        signal: AbortSignal.timeout(8000),
       })
 
       if (response.ok) {
@@ -407,6 +520,7 @@ export async function getPlaceAutocomplete(input) {
     )}`
     const osmRes = await fetch(osmUrl, {
       headers: { 'User-Agent': 'FoodShare-App/1.0 (contact@foodshare.local)' },
+      signal: AbortSignal.timeout(8000),
     })
     if (osmRes.ok) {
       const osmItems = await osmRes.json()
@@ -486,6 +600,7 @@ export async function getPlaceDetails(placeId) {
       headers: {
         'X-Goog-Api-Key': apiKey,
       },
+      signal: AbortSignal.timeout(8000),
     })
 
     if (!response.ok) {
@@ -573,28 +688,50 @@ export async function getRoadRoute({
   // Normalize travelMode for Google Routes API
   let mode = 'DRIVE'
   const lowerMode = (travelMode || '').toLowerCase()
-  if (lowerMode.includes('bike') || lowerMode.includes('bicycle')) {
+  if (
+    lowerMode.includes('electric_bike') ||
+    lowerMode.includes('motorcycle') ||
+    lowerMode.includes('two_wheeler') ||
+    lowerMode.includes('scooter') ||
+    lowerMode === 'bike'
+  ) {
+    mode = 'TWO_WHEELER'
+  } else if (lowerMode.includes('bicycle') || lowerMode.includes('cycling') || lowerMode === 'cycle') {
     mode = 'BICYCLE'
   } else if (lowerMode.includes('walk')) {
     mode = 'WALK'
-  } else if (lowerMode.includes('motorcycle') || lowerMode.includes('two_wheeler')) {
-    mode = 'TWO_WHEELER'
   }
 
-  // Enforce realistic mode-specific travel speeds so OSRM free-flow speeds don't show 30 min for 35 km
-  const getRealisticDurationSeconds = (distanceMeters, rawSeconds) => {
+  // Prefer reliable routing duration (Google traffic-aware or OSRM road duration for driving/two-wheeler);
+  // fall back to Estimated Time = Route Distance / Average Vehicle Speed when unavailable or for slow modes.
+  const getRealisticDurationSeconds = (distanceMeters, rawSeconds, { provider = 'OSRM', isFallback = false } = {}) => {
     const km = Math.max(0, (Number(distanceMeters) || 0) / 1000)
-    const maxAvgSpeedKmh =
+    const speedKmh =
       mode === 'WALK'
-        ? 4.8
+        ? 5
         : mode === 'BICYCLE'
-        ? 14
+        ? 15
         : mode === 'TWO_WHEELER'
-        ? 36
-        : 35
-    const minSecondsForDistance = Math.round((km / maxAvgSpeedKmh) * 3600)
-    const raw = Number(rawSeconds) || 0
-    return Math.max(60, raw, minSecondsForDistance)
+        ? 35
+        : 40
+    const formulaSeconds = km > 0 ? Math.max(60, Math.round((km / speedKmh) * 3600)) : 60
+    const raw = Number(rawSeconds)
+    const isDrivingLike = speedKmh >= 35
+
+    if (provider === 'Google' && Number.isFinite(raw) && raw > 0) {
+      return Math.max(60, Math.round(raw))
+    }
+    if (!isFallback && Number.isFinite(raw) && raw > 0 && isDrivingLike) {
+      const upperSane = km > 0 ? Math.round((km / 12) * 3600) : raw
+      const lowerSane = km > 0 ? Math.round((km / 90) * 3600) : 60
+      return Math.max(60, Math.min(Math.max(raw, lowerSane), Math.max(upperSane, formulaSeconds)))
+    }
+    return formulaSeconds
+  }
+
+  const formatDurationText = (durationSeconds) => {
+    const mins = Math.max(1, Math.round(durationSeconds / 60))
+    return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} min`
   }
 
   const cacheKey = `route:${oLat},${oLng}:${dLat},${dLng}:${mode}`
@@ -609,6 +746,7 @@ export async function getRoadRoute({
       const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${oLng},${oLat};${dLng},${dLat}?overview=full&geometries=geojson`
       const res = await fetch(osrmUrl, {
         headers: { 'User-Agent': 'FoodShare-Routing/1.0 (contact@foodshare.local)' },
+        signal: AbortSignal.timeout(10000),
       })
       if (res.ok) {
         const osrmData = await res.json()
@@ -616,9 +754,11 @@ export async function getRoadRoute({
         if (route && route.geometry?.coordinates?.length > 0) {
           const distanceMeters = Math.round(route.distance || 0)
           const distanceKm = Number((distanceMeters / 1000).toFixed(1))
-          const durationSeconds = getRealisticDurationSeconds(distanceMeters, Math.round(route.duration || 0))
-          const mins = Math.max(1, Math.round(durationSeconds / 60))
-          const durationText = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} mins`
+          const durationSeconds = getRealisticDurationSeconds(distanceMeters, Math.round(route.duration || 0), {
+            provider: 'OSRM',
+            isFallback: false,
+          })
+          const durationText = formatDurationText(durationSeconds)
           // OSRM GeoJSON gives [lng, lat], Leaflet needs [lat, lng]
           const coordinates = route.geometry.coordinates.map(([lng, lat]) => [lat, lng])
 
@@ -647,13 +787,15 @@ export async function getRoadRoute({
     const haversineKm = calculateDistanceKm(oLat, oLng, dLat, dLng)
     if (haversineKm == null) return null
     const distanceMeters = Math.round(haversineKm * 1000)
-    const durationSeconds = getRealisticDurationSeconds(distanceMeters, 0)
-    const mins = Math.max(1, Math.round(durationSeconds / 60))
+    const durationSeconds = getRealisticDurationSeconds(distanceMeters, 0, {
+      provider: 'Haversine',
+      isFallback: true,
+    })
     return {
       distanceMeters,
       distanceKm: Number(haversineKm.toFixed(1)),
       durationSeconds,
-      durationText: mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} mins`,
+      durationText: formatDurationText(durationSeconds),
       coordinates: [
         [oLat, oLng],
         [dLat, dLng],
@@ -664,7 +806,7 @@ export async function getRoadRoute({
     }
   }
 
-  // 1. Try Google Routes API first if key is present
+  // 1. Try Google Routes API first if key is present (traffic-aware for DRIVE / TWO_WHEELER)
   if (apiKey) {
     try {
       const response = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
@@ -686,8 +828,9 @@ export async function getRoadRoute({
             },
           },
           travelMode: mode,
-          routingPreference: mode === 'DRIVE' || mode === 'TWO_WHEELER' ? 'TRAFFIC_UNAWARE' : undefined,
+          routingPreference: mode === 'DRIVE' || mode === 'TWO_WHEELER' ? 'TRAFFIC_AWARE' : undefined,
         }),
+        signal: AbortSignal.timeout(10000),
       })
 
       if (response.ok) {
@@ -697,9 +840,11 @@ export async function getRoadRoute({
           const distanceMeters = route.distanceMeters || 0
           const distanceKm = Number((distanceMeters / 1000).toFixed(1))
           const rawSeconds = parseInt(route.duration?.replace('s', '') || '0', 10)
-          const durationSeconds = getRealisticDurationSeconds(distanceMeters, rawSeconds)
-          const mins = Math.max(1, Math.round(durationSeconds / 60))
-          const durationText = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} mins`
+          const durationSeconds = getRealisticDurationSeconds(distanceMeters, rawSeconds, {
+            provider: 'Google',
+            isFallback: false,
+          })
+          const durationText = formatDurationText(durationSeconds)
 
           const result = {
             distanceMeters,

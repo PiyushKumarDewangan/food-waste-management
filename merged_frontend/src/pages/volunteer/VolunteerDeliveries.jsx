@@ -13,6 +13,7 @@ import {
   ArrowRight,
   RefreshCw,
   KeyRound,
+  Copy,
   Check,
   Bike,
   ChevronDown,
@@ -46,13 +47,10 @@ export default function VolunteerDeliveries() {
   const [loading, setLoading] = useState(true)
   const [phoneModal, setPhoneModal] = useState(null)
 
-  // Verification Code inputs
-  // 4 digit inputs for pickup code
-  const [pickupDigits, setPickupDigits] = useState(['', '', '', ''])
-  // 4 digit inputs for delivery code
-  const [deliveryDigits, setDeliveryDigits] = useState(['', '', '', ''])
+  // Stage 2 Receiver Delivery Code input (Stage 1 Pickup Code is displayed to share with Donor)
+  const [deliveryCodeInput, setDeliveryCodeInput] = useState('')
+  const [copiedPickupCode, setCopiedPickupCode] = useState(false)
 
-  const [pickupSubmitting, setPickupSubmitting] = useState(false)
   const [deliverySubmitting, setDeliverySubmitting] = useState(false)
   const [claimLoadingId, setClaimLoadingId] = useState(null)
   const [transitLoading, setTransitLoading] = useState(false)
@@ -115,64 +113,15 @@ export default function VolunteerDeliveries() {
     }
   }, [successMessage])
 
-  // Handle Digit changes
-  const handleDigitChange = (index, value, type) => {
-    const clean = value.replace(/[^0-9]/g, '').slice(-1)
-    if (type === 'pickup') {
-      const newDigits = [...pickupDigits]
-      newDigits[index] = clean
-      setPickupDigits(newDigits)
-      if (clean && index < 3) {
-        document.getElementById(`p-digit-${index + 1}`)?.focus()
-      }
-    } else {
-      const newDigits = [...deliveryDigits]
-      newDigits[index] = clean
-      setDeliveryDigits(newDigits)
-      if (clean && index < 3) {
-        document.getElementById(`d-digit-${index + 1}`)?.focus()
-      }
-    }
+  // Copy Volunteer Stage 1 Pickup Verification Code
+  const handleCopyPickupCode = (code) => {
+    if (!code) return
+    navigator.clipboard?.writeText(code)
+    setCopiedPickupCode(true)
+    setTimeout(() => setCopiedPickupCode(false), 2000)
   }
 
-  const handleDigitKeyDown = (index, e, type) => {
-    if (e.key === 'Backspace') {
-      if (type === 'pickup' && !pickupDigits[index] && index > 0) {
-        document.getElementById(`p-digit-${index - 1}`)?.focus()
-      } else if (type === 'delivery' && !deliveryDigits[index] && index > 0) {
-        document.getElementById(`d-digit-${index - 1}`)?.focus()
-      }
-    }
-  }
-
-  // Submit Donor Pickup Code
-  const handleVerifyPickup = async (e, deliveryId) => {
-    e.preventDefault()
-    const entered = pickupDigits.join('').trim()
-    if (entered.length !== 4) {
-      setErrorMessage('Please enter all 4 digits of the donor pickup code.')
-      return
-    }
-
-    try {
-      setPickupSubmitting(true)
-      setErrorMessage('')
-      await volunteerService.verifyPickup(deliveryId, entered)
-      setSuccessMessage('Food pickup verified successfully! Food is now in your custody.')
-      setPickupDigits(['', '', '', ''])
-      if (onRefreshCounts) onRefreshCounts()
-      await loadData()
-    } catch (err) {
-      setErrorMessage(
-        err.response?.data?.message ||
-          'Invalid verification code. Please ask the donor for the correct code.'
-      )
-    } finally {
-      setPickupSubmitting(false)
-    }
-  }
-
-  // Start Transit / Out for delivery
+  // Start Transit / Out for delivery (after Donor verified Stage 1 pickup code)
   const handleStartTransit = async (deliveryId) => {
     try {
       setTransitLoading(true)
@@ -182,18 +131,18 @@ export default function VolunteerDeliveries() {
       if (onRefreshCounts) onRefreshCounts()
       await loadData()
     } catch (err) {
-      setErrorMessage(err.response?.data?.message || 'Failed to update delivery status.')
+      setErrorMessage(err.response?.data?.message || err.message || 'Failed to update delivery status.')
     } finally {
       setTransitLoading(false)
     }
   }
 
-  // Submit Receiver Delivery Code
+  // Submit Stage 2 Receiver Delivery Code
   const handleVerifyDelivery = async (e, deliveryId) => {
     e.preventDefault()
-    const entered = deliveryDigits.join('').trim()
-    if (entered.length !== 4) {
-      setErrorMessage('Please enter all 4 digits of the receiver delivery code.')
+    const entered = deliveryCodeInput.replace(/\D/g, '').trim()
+    if (entered.length < 4) {
+      setErrorMessage('Please enter the verification code shown by the receiver.')
       return
     }
 
@@ -202,12 +151,13 @@ export default function VolunteerDeliveries() {
       setErrorMessage('')
       await volunteerService.verifyDelivery(deliveryId, entered)
       setSuccessMessage('Exchange completed successfully! Thank you for delivering meals to the community.')
-      setDeliveryDigits(['', '', '', ''])
+      setDeliveryCodeInput('')
       if (onRefreshCounts) onRefreshCounts()
       await loadData()
     } catch (err) {
       setErrorMessage(
         err.response?.data?.message ||
+          err.message ||
           'Invalid verification code. Please ask the receiver for the correct code.'
       )
     } finally {
@@ -216,21 +166,21 @@ export default function VolunteerDeliveries() {
   }
 
   // Claim Available Task from Pool (Backend initializes volunteerCoords from Volunteer Profile base location)
-  const handleAcceptTask = async (deliveryId, transportType = 'bicycle') => {
+  const handleAcceptTask = async (deliveryId, transportType = 'car') => {
     try {
       setClaimLoadingId(deliveryId)
       setErrorMessage('')
       const acceptPayload = { transportType }
       await volunteerService.acceptDelivery(deliveryId, acceptPayload)
       setSuccessMessage(
-        `Task claimed with ${transportType.charAt(0).toUpperCase() + transportType.slice(1)}! Please proceed to pickup.`
+        `Task claimed with ${transportType.replace(/_/g, ' ')}! Share your pickup verification code with the donor.`
       )
       setActiveTab('active')
       if (onRefreshCounts) onRefreshCounts()
       await loadData()
     } catch (err) {
       setErrorMessage(
-        err.response?.data?.message || 'This task was already claimed or is no longer available.'
+        err.response?.data?.message || err.message || 'This task was already claimed or is no longer available.'
       )
     } finally {
       setClaimLoadingId(null)
@@ -728,7 +678,8 @@ export default function VolunteerDeliveries() {
                   pickupAddress={currentRun.pickupAddress || currentRun.donation?.pickupAddress || currentRun.donor?.address || 'Donor Pickup'}
                   dropoffAddress={currentRun.dropoffAddress || currentRun.receiver?.address || 'Receiver Drop-off'}
                   volunteerName={currentRun.volunteerInfo?.name || 'Volunteer Courier'}
-                  volunteerTransport={currentRun.volunteerInfo?.transportType || 'bicycle'}
+                  volunteerTransport={currentRun.volunteerInfo?.transportType || 'car'}
+                  deliveryType={currentRun.deliveryType || 'volunteer_delivery'}
                   status={currentRun.status}
                   height="380px"
                   showExternalNav={true}
@@ -859,64 +810,73 @@ export default function VolunteerDeliveries() {
                 </h4>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {/* Step 1: Donor Pickup Verification */}
+                  {/* Stage 1: Volunteer shares Pickup Verification Code with Donor */}
                   <div
                     className={`p-5 rounded-2xl border transition-all ${
                       !isPickedUp
-                        ? 'bg-white border-emerald-300 ring-2 ring-emerald-500/10'
-                        : 'bg-gray-50 border-gray-200 opacity-90'
+                        ? 'bg-emerald-50/40 border-emerald-300 ring-2 ring-emerald-500/10'
+                        : 'bg-gray-50 border-gray-200 opacity-95'
                     }`}
                   >
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <div className="flex items-center gap-2">
                         <KeyRound className="w-4 h-4 text-emerald-600" />
-                        <span className="text-xs font-bold text-gray-900">Enter Donor Pickup Code</span>
+                        <span className="text-xs font-bold text-gray-900">
+                          Stage 1: Your Pickup Verification Code
+                        </span>
                       </div>
-                      {isPickedUp && (
-                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-100">
-                          Pickup Confirmed ✓
+                      {isPickedUp ? (
+                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
+                          Donor Handover Verified ✓
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-200">
+                          Awaiting Donor Verify
                         </span>
                       )}
                     </div>
 
-                    <p className="text-[11px] text-gray-500 mb-4">
-                      {isPickedUp
-                        ? 'Food has been verified and collected from the donor.'
-                        : 'Ask the donor for their 4-digit pickup code when collecting the food.'}
-                    </p>
-
                     {!isPickedUp ? (
-                      <form
-                        onSubmit={(e) => handleVerifyPickup(e, currentRun._id)}
-                        className="space-y-4"
-                      >
-                        <div className="flex gap-2.5">
-                          {pickupDigits.map((d, i) => (
-                            <input
-                              key={i}
-                              id={`p-digit-${i}`}
-                              type="text"
-                              inputMode="numeric"
-                              maxLength={1}
-                              value={d}
-                              onChange={(e) => handleDigitChange(i, e.target.value, 'pickup')}
-                              onKeyDown={(e) => handleDigitKeyDown(i, e, 'pickup')}
-                              className="w-12 h-13 text-center text-xl font-bold rounded-xl border border-gray-300 focus:border-[#2E7D32] focus:ring-2 focus:ring-[#2E7D32]/20 outline-none transition-all"
-                            />
-                          ))}
-                        </div>
+                      <div className="space-y-3">
+                        <p className="text-[11px] text-gray-600 leading-relaxed">
+                          Share this code with the Donor when collecting the food. Once the Donor verifies it, you can proceed with delivery.
+                        </p>
 
-                        <button
-                          type="submit"
-                          disabled={pickupSubmitting || pickupDigits.join('').length !== 4}
-                          className="w-full py-2.5 rounded-xl bg-[#2E7D32] hover:bg-[#256828] text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
-                        >
-                          {pickupSubmitting ? 'Verifying Pickup...' : 'Confirm Pickup'}
-                        </button>
-                      </form>
+                        {currentRun.pickupVerificationCode ? (
+                          <div className="p-3.5 rounded-xl bg-white border-2 border-dashed border-[#2E7D32]/50 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+                            <span className="text-2xl sm:text-3xl font-extrabold text-[#2E7D32] tracking-[0.2em] font-mono">
+                              #{currentRun.pickupVerificationCode}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPickupCode(currentRun.pickupVerificationCode)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer shrink-0"
+                            >
+                              {copiedPickupCode ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  <span className="font-bold">Copied!</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copy Code</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-medium">
+                            Refreshing pickup code... Please tap refresh if not visible yet.
+                          </div>
+                        )}
+                      </div>
                     ) : (
-                      /* When picked up, button to start transit */
-                      <div className="pt-2">
+                      /* When Stage 1 verified by Donor, allow Volunteer to start transit */
+                      <div className="space-y-3">
+                        <p className="text-[11px] text-gray-600">
+                          The donor verified your pickup code. Food is safely in your custody.
+                        </p>
                         {!isEnRoute ? (
                           <button
                             onClick={() => handleStartTransit(currentRun._id)}
@@ -927,7 +887,7 @@ export default function VolunteerDeliveries() {
                             <span>{transitLoading ? 'Starting Transit...' : 'Start Transit (En Route)'}</span>
                           </button>
                         ) : (
-                          <div className="p-2.5 rounded-xl bg-blue-50 text-blue-800 text-xs font-semibold text-center">
+                          <div className="p-2.5 rounded-xl bg-blue-50 text-blue-800 text-xs font-semibold text-center border border-blue-200">
                             En Route to Recipient 🚀
                           </div>
                         )}
@@ -935,54 +895,54 @@ export default function VolunteerDeliveries() {
                     )}
                   </div>
 
-                  {/* Step 2: Receiver Delivery Verification */}
+                  {/* Stage 2: Volunteer verifies Receiver Delivery Verification Code */}
                   <div
                     className={`p-5 rounded-2xl border transition-all ${
                       isPickedUp
-                        ? 'bg-white border-purple-300 ring-2 ring-purple-500/10'
-                        : 'bg-gray-50 border-gray-200 opacity-60'
+                        ? 'bg-white border-emerald-300 ring-2 ring-emerald-500/10'
+                        : 'bg-gray-50 border-gray-200 opacity-65'
                     }`}
                   >
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
-                        <KeyRound className="w-4 h-4 text-purple-600" />
-                        <span className="text-xs font-bold text-gray-900">Enter Receiver Drop-off Code</span>
+                        <ShieldCheck className="w-4 h-4 text-[#2E7D32]" />
+                        <span className="text-xs font-bold text-gray-900">
+                          Stage 2: Verify Receiver Delivery Code
+                        </span>
                       </div>
                     </div>
 
-                    <p className="text-[11px] text-gray-500 mb-4">
+                    <p className="text-[11px] text-gray-600 mb-4 leading-relaxed">
                       {!isPickedUp
-                        ? 'Locked until donor pickup is verified.'
-                        : 'Ask the receiver for their 4-digit delivery code upon physical drop-off.'}
+                        ? 'Locked until Donor verifies your Stage 1 pickup code.'
+                        : 'Ask the receiver for the verification code displayed on their screen upon arrival at drop-off.'}
                     </p>
 
                     <form
                       onSubmit={(e) => handleVerifyDelivery(e, currentRun._id)}
-                      className="space-y-4"
+                      className="space-y-3"
                     >
-                      <div className="flex gap-2.5">
-                        {deliveryDigits.map((d, i) => (
-                          <input
-                            key={i}
-                            id={`d-digit-${i}`}
-                            type="text"
-                            inputMode="numeric"
-                            maxLength={1}
-                            disabled={!isPickedUp}
-                            value={d}
-                            onChange={(e) => handleDigitChange(i, e.target.value, 'delivery')}
-                            onKeyDown={(e) => handleDigitKeyDown(i, e, 'delivery')}
-                            className="w-12 h-13 text-center text-xl font-bold rounded-xl border border-gray-300 focus:border-purple-600 focus:ring-2 focus:ring-purple-600/20 outline-none transition-all disabled:bg-gray-100 disabled:cursor-not-allowed"
-                          />
-                        ))}
-                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={6}
+                        disabled={!isPickedUp}
+                        value={deliveryCodeInput}
+                        onChange={(e) =>
+                          setDeliveryCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                        }
+                        placeholder={isPickedUp ? 'Enter 6-digit receiver code' : 'Locked until Stage 1 complete'}
+                        className="w-full px-3.5 py-2.5 text-center font-mono text-base sm:text-lg font-extrabold tracking-[0.25em] rounded-xl border border-emerald-300 focus:border-[#2E7D32] focus:ring-2 focus:ring-emerald-200 outline-none transition-all disabled:bg-gray-100 disabled:border-gray-200 disabled:cursor-not-allowed"
+                      />
 
                       <button
                         type="submit"
-                        disabled={!isPickedUp || deliverySubmitting || deliveryDigits.join('').length !== 4}
-                        className="w-full py-2.5 rounded-xl bg-[#2E7D32] hover:bg-[#256828] text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-40 cursor-pointer"
+                        disabled={!isPickedUp || deliverySubmitting || deliveryCodeInput.length < 4}
+                        className="w-full py-2.5 rounded-xl bg-[#2E7D32] hover:bg-[#256828] text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-40 cursor-pointer flex items-center justify-center gap-1.5"
                       >
-                        {deliverySubmitting ? 'Completing Exchange...' : 'Confirm Delivery'}
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>{deliverySubmitting ? 'Completing Exchange...' : 'Confirm Delivery'}</span>
                       </button>
                     </form>
                   </div>

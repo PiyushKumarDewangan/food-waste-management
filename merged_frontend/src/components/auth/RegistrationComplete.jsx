@@ -3,21 +3,28 @@ import { Check, AlertTriangle } from 'lucide-react'
 import Button from '../ui/Button.jsx'
 import StatusBadge from '../ui/StatusBadge.jsx'
 import { useRegistration } from '../../context/RegistrationContext.jsx'
+import { useAuth } from '../../context/AuthContext.jsx'
 import { ROLES } from '../../utils/constants'
 
 export default function RegistrationComplete() {
   const navigate = useNavigate()
-  const { data, resetRegistration } = useRegistration()
+  const { user, logout } = useAuth()
+  const { data, submissionResult, resetRegistration } = useRegistration()
 
-  const isDonor = data.role === ROLES.DONOR
+  const registeredRole = submissionResult?.role || data.role
+  const isDonor = registeredRole === ROLES.DONOR
 
-  const handlePrimaryAction = () => {
+  const handleBackToLogin = async () => {
+    // Ensure any auto-issued session does not trigger PublicOnlyRoute bounce away from /login
+    if (user) {
+      await logout().catch(() => {})
+    }
     resetRegistration()
-    navigate(isDonor ? '/dashboard' : '/login')
+    navigate('/login', { replace: true })
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-8 py-10 text-center">
+    <div className="bg-white rounded-2xl shadow-card border border-borderc/60 px-5 sm:px-8 py-8 sm:py-10 text-center">
       <div className="relative mx-auto w-20 h-20 mb-5">
         <span
           className={`absolute inset-0 rounded-full animate-pulseSoft ${
@@ -40,10 +47,13 @@ export default function RegistrationComplete() {
         <>
           <h1 className="text-xl font-bold text-ink">Your account is ready!</h1>
           <p className="text-sm text-gray-500 mt-2 leading-relaxed">
-            Your email and phone have been verified. You can now start posting food donations.
+            Your donor profile is active. Please sign in to start posting surplus food donations.
           </p>
-          <Button onClick={handlePrimaryAction} variant="primary" className="w-full justify-center mt-7">
-            Go to dashboard →
+          <div className="mt-4 flex justify-center">
+            <StatusBadge variant="approved">Account active</StatusBadge>
+          </div>
+          <Button onClick={handleBackToLogin} variant="primary" className="w-full justify-center mt-7">
+            Back to login →
           </Button>
         </>
       ) : (
@@ -55,11 +65,11 @@ export default function RegistrationComplete() {
           <div className="mt-4 flex justify-center">
             <StatusBadge variant="pending">Pending review</StatusBadge>
           </div>
-          <Button onClick={handlePrimaryAction} variant="primary" className="w-full justify-center mt-7">
+          <Button onClick={handleBackToLogin} variant="primary" className="w-full justify-center mt-7">
             Back to login →
           </Button>
           <a
-            href="mailto:support@foodbridge.org"
+            href="mailto:support@foodshare.org"
             className="block text-xs text-gray-400 hover:text-primary mt-4"
           >
             Need help? Contact support

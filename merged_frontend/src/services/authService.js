@@ -14,6 +14,18 @@ export const authService = {
     return apiClient.post('/auth/login', payload)
   },
 
+  async sendEmailOtp({ email, fullName, phone }) {
+    return apiClient.post('/auth/email-otp/send', { email, fullName, phone })
+  },
+
+  async resendEmailOtp({ email, fullName, phone }) {
+    return apiClient.post('/auth/email-otp/resend', { email, fullName, phone })
+  },
+
+  async verifyEmailOtp({ email, otp }) {
+    return apiClient.post('/auth/email-otp/verify', { email, otp })
+  },
+
   // payload matches the Donor registration contract (JSON — no file upload)
   async registerDonor(payload) {
     return apiClient.post('/auth/register/donor', payload)
