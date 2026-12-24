@@ -145,24 +145,24 @@ export default function Exchanges() {
     setTimeout(() => setCopiedCodeId(null), 2000)
   }
 
-  const handleCopyPhone = (phoneNumber, exchangeId) => {
+  const handleCopyPhone = (phoneNumber, copyKey, roleLabel = 'Contact') => {
     if (!phoneNumber) return
     const textToCopy = phoneNumber.trim()
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(textToCopy).then(() => {
-        setCopiedPhoneId(exchangeId)
-        setPhoneToast(`Volunteer phone number copied: ${textToCopy}`)
+        setCopiedPhoneId(copyKey)
+        setPhoneToast(`${roleLabel} phone number copied: ${textToCopy}`)
         setTimeout(() => setCopiedPhoneId(null), 3000)
         setTimeout(() => setPhoneToast(''), 4000)
       }).catch(() => {
-        fallbackCopyText(textToCopy, exchangeId)
+        fallbackCopyText(textToCopy, copyKey, roleLabel)
       })
     } else {
-      fallbackCopyText(textToCopy, exchangeId)
+      fallbackCopyText(textToCopy, copyKey, roleLabel)
     }
   }
 
-  const fallbackCopyText = (text, exchangeId) => {
+  const fallbackCopyText = (text, copyKey, roleLabel = 'Contact') => {
     try {
       const el = document.createElement('textarea')
       el.value = text
@@ -173,12 +173,12 @@ export default function Exchanges() {
       el.select()
       document.execCommand('copy')
       document.body.removeChild(el)
-      setCopiedPhoneId(exchangeId)
-      setPhoneToast(`Volunteer phone number copied: ${text}`)
+      setCopiedPhoneId(copyKey)
+      setPhoneToast(`${roleLabel} phone number copied: ${text}`)
       setTimeout(() => setCopiedPhoneId(null), 3000)
       setTimeout(() => setPhoneToast(''), 4000)
     } catch {
-      alert(`Volunteer phone number: ${text}`)
+      alert(`${roleLabel} phone number: ${text}`)
     }
   }
 
@@ -346,7 +346,11 @@ export default function Exchanges() {
             const donation = exchange.donation || {}
             const receiverName =
               exchange.receiverInfo?.name || exchange.receiver?.fullName || 'Community Receiver'
+            const receiverPhone =
+              exchange.receiver?.phone || exchange.receiverPhone || exchange.receiverInfo?.phone || ''
             const volunteer = exchange.volunteerInfo || {}
+            const volunteerPhone =
+              exchange.volunteer?.phone || exchange.courierPhone || volunteer.phone || ''
 
             // Calculate stepper progress indices
             // 5 visible steps for volunteer-based exchange:
@@ -423,15 +427,48 @@ export default function Exchanges() {
                               )}
                         </span>
                       </div>
-                      <p className="text-xs text-gray-600 mt-0.5">
-                        to <strong className="text-gray-900">{receiverName}</strong>
-                        {exchange.receiverInfo?.organization && (
-                          <span className="text-gray-400">
-                            {' '}
-                            ({exchange.receiverInfo.organization})
-                          </span>
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                        <p className="text-xs text-gray-600">
+                          to <strong className="text-gray-900">{receiverName}</strong>
+                          {exchange.receiverInfo?.organization && (
+                            <span className="text-gray-400">
+                              {' '}
+                              ({exchange.receiverInfo.organization})
+                            </span>
+                          )}
+                        </p>
+                        {receiverPhone && (
+                          isMobile ? (
+                            <a
+                              href={`tel:${receiverPhone.replace(/\s+/g, '')}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-[11px] font-semibold text-blue-700 transition-colors"
+                              title="Call Receiver"
+                            >
+                              <Phone className="w-3 h-3" />
+                              <span>Call Receiver</span>
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPhone(receiverPhone, `receiver-${exchange._id}`, 'Receiver')}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-[11px] font-semibold text-blue-700 transition-colors cursor-pointer"
+                              title="Copy receiver's phone number"
+                            >
+                              {copiedPhoneId === `receiver-${exchange._id}` ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                  <span className="text-emerald-700 font-bold">Copied!</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy Receiver Phone</span>
+                                </>
+                              )}
+                            </button>
+                          )
                         )}
-                      </p>
+                      </div>
                       <CombinedItemsBreakdown items={getOrderItems(exchange)} />
                     </div>
                   </div>
@@ -541,10 +578,10 @@ export default function Exchanges() {
                       </div>
 
                       <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-                        {(volunteer.phone || exchange.courierPhone) && (
+                        {volunteerPhone && (
                           isMobile ? (
                             <a
-                              href={`tel:${volunteer.phone || exchange.courierPhone}`}
+                              href={`tel:${volunteerPhone.replace(/\s+/g, '')}`}
                               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 transition-colors shadow-2xs"
                               title="Call Volunteer"
                             >
@@ -554,11 +591,11 @@ export default function Exchanges() {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => handleCopyPhone(volunteer.phone || exchange.courierPhone, exchange._id)}
+                              onClick={() => handleCopyPhone(volunteerPhone, `volunteer-${exchange._id}`, 'Volunteer')}
                               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 transition-colors shadow-2xs cursor-pointer"
                               title="Copy volunteer's phone number"
                             >
-                              {copiedPhoneId === exchange._id ? (
+                              {copiedPhoneId === `volunteer-${exchange._id}` ? (
                                 <>
                                   <Check className="w-3.5 h-3.5 text-emerald-600" />
                                   <span className="text-emerald-700 font-bold">Phone Copied!</span>

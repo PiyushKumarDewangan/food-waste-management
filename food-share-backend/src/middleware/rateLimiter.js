@@ -18,8 +18,8 @@ export const authRateLimiter = rateLimit({
 
 // Slightly stricter limiter specifically for login, since it's the highest-value target.
 export const loginRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 6,
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20, // max 20 failed/login attempts per 15 min per IP
   standardHeaders: true,
   legacyHeaders: false,
   message: {

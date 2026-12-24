@@ -444,8 +444,8 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
         activeDelivery.donor?.organizationName ||
         activeDelivery.donor?.fullName ||
         'Local Donor',
-      donorPhone: activeDelivery.donation?.donorPhone || activeDelivery.donor?.phone || '',
-      courierPhone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '',
+      donorPhone: activeDelivery.donor?.phone || activeDelivery.donation?.donorPhone || '',
+      courierPhone: activeDelivery.volunteer?.phone || activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || '',
       receiverOrg: profile.organizationName || req.user.fullName || 'Receiver Organization',
       deliveryType: activeDelivery.deliveryType || 'volunteer_delivery',
       isDirectPickup: activeDelivery.deliveryType === 'direct_pickup',
@@ -464,7 +464,7 @@ export const getReceiverDashboard = asyncHandler(async (req, res) => {
             transport: courierTransport || 'car',
             eta: activeDelivery.eta || '',
             rating: typeof activeDelivery.volunteerInfo?.rating === 'number' ? activeDelivery.volunteerInfo.rating : 0,
-            phone: activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || activeDelivery.volunteer?.phone || '',
+            phone: activeDelivery.volunteer?.phone || activeDelivery.courierPhone || activeDelivery.volunteerInfo?.phone || '',
             avatar: activeDelivery.volunteerInfo?.avatar || '',
           }
         : null,
@@ -1216,7 +1216,8 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
       items: ex.items || [],
       isBasket,
       donor: ex.donation?.donorOrganization || ex.donor?.organizationName || ex.donor?.fullName || 'Local Donor',
-      donorPhone: ex.donation?.donorPhone || ex.donor?.phone || '',
+      donorPhone: ex.donor?.phone || ex.donation?.donorPhone || '',
+      courierPhone: ex.volunteer?.phone || ex.courierPhone || ex.volunteerInfo?.phone || '',
       deliveryType: ex.deliveryType,
       isDirectPickup: isDirect,
       isVolunteerCourier,
@@ -1227,7 +1228,7 @@ export const getReceiverPickups = asyncHandler(async (req, res) => {
             eta: ex.eta || '',
             rating: typeof ex.volunteerInfo?.rating === 'number' ? ex.volunteerInfo.rating : 0,
             deliveriesCompleted: ex.volunteerInfo?.deliveriesCompleted || 0,
-            phone: ex.courierPhone || ex.volunteerInfo?.phone || ex.volunteer?.phone || '',
+            phone: ex.volunteer?.phone || ex.courierPhone || ex.volunteerInfo?.phone || '',
             avatar: ex.volunteerInfo?.avatar || '',
           }
         : null,

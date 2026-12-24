@@ -714,8 +714,8 @@ export function OrderDetailsModal({ order, isOpen, onClose, onCallCourier }) {
                 onClick={() => {
                   if (onCallCourier) {
                     onCallCourier(order.courier)
-                  } else {
-                    window.open(`tel:${order.courier.phone || '+91 98200 44321'}`)
+                  } else if (order.courier?.phone) {
+                    window.open(`tel:${order.courier.phone.replace(/\s+/g, '')}`)
                   }
                 }}
                 className="px-3 py-1.5 rounded-lg bg-white border border-gray-200 text-xs font-semibold text-gray-700 hover:text-emerald-800 flex items-center gap-1.5 shadow-2xs cursor-pointer"

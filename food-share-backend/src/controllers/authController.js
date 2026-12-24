@@ -20,6 +20,7 @@ import {
   EMAIL_OTP_LOCKOUT_MS,
   EMAIL_VERIFICATION_SESSION_TTL_MS,
   normalizeEmailKey,
+  buildEmailLookupCandidates,
   normalizeEmailOtpInput,
   generateEmailOtp,
   hashEmailOtp,
@@ -81,11 +82,11 @@ async function issueTokens(res, user, req) {
 }
 
 function checkDuplicateEmailOrPhone(email, phone) {
-  const cleanEmail = normalizeEmailKey(email)
+  const emailCandidates = buildEmailLookupCandidates(email)
   if (phone) {
-    return User.findOne({ $or: [{ email: cleanEmail }, { phone: String(phone).trim() }] })
+    return User.findOne({ $or: [{ email: { $in: emailCandidates } }, { phone: String(phone).trim() }] })
   }
-  return User.findOne({ email: cleanEmail })
+  return User.findOne({ email: { $in: emailCandidates } })
 }
 
 async function issueRegistrationEmailOtp(req, res, { isResend = false } = {}) {
@@ -357,6 +358,7 @@ export const registerDonor = asyncHandler(async (req, res) => {
       role: 'donor',
       status: 'active', // Donors are auto-verified per product spec
       isEmailVerified: true,
+      emailVerificationRequired: true,
     })
   } catch (err) {
     if (err?.code === 11000) {
@@ -411,6 +413,7 @@ export const registerReceiver = asyncHandler(async (req, res) => {
       role: 'receiver',
       status: 'pending_review', // Requires admin approval before login is allowed
       isEmailVerified: true,
+      emailVerificationRequired: true,
     })
   } catch (err) {
     if (err?.code === 11000) {
@@ -467,6 +470,7 @@ export const registerVolunteer = asyncHandler(async (req, res) => {
       role: 'volunteer',
       status: 'pending_review',
       isEmailVerified: true,
+      emailVerificationRequired: true,
     })
   } catch (err) {
     if (err?.code === 11000) {
@@ -501,8 +505,11 @@ export const registerVolunteer = asyncHandler(async (req, res) => {
 export const login = asyncHandler(async (req, res) => {
   const { identifier, password } = req.body
 
-  const isEmail = identifier.includes('@')
-  const query = isEmail ? { email: identifier.toLowerCase() } : { phone: identifier }
+  const cleanIdentifier = String(identifier || '').trim()
+  const isEmail = cleanIdentifier.includes('@')
+  const query = isEmail
+    ? { email: { $in: buildEmailLookupCandidates(cleanIdentifier) } }
+    : { phone: cleanIdentifier }
 
   const user = await User.findOne(query).select('+passwordHash')
   if (!user) throw new ApiError(401, 'Invalid email/phone or password.')
@@ -514,7 +521,7 @@ export const login = asyncHandler(async (req, res) => {
   const isPasswordValid = await comparePassword(password, user.passwordHash)
   if (!isPasswordValid) throw new ApiError(401, 'Invalid email/phone or password.')
 
-  if (!user.isEmailVerified) {
+  if (user.emailVerificationRequired && !user.isEmailVerified) {
     throw new ApiError(403, 'Please verify your email address before logging in.')
   }
 
@@ -569,7 +576,7 @@ export const refresh = asyncHandler(async (req, res) => {
 
   const user = await User.findById(decoded.sub)
   if (!user) throw new ApiError(401, 'User account no longer exists.')
-  if (!user.isEmailVerified || user.status !== 'active') {
+  if ((user.emailVerificationRequired && !user.isEmailVerified) || user.status !== 'active') {
     res.clearCookie(env.REFRESH_COOKIE_NAME, getClearCookieOptions(req))
     throw new ApiError(403, 'Account not verified or inactive. Please verify and log in again.')
   }
@@ -714,7 +721,7 @@ export const forgotPassword = asyncHandler(async (req, res) => {
   }
 
   const { email } = req.body
-  const user = await User.findOne({ email: email.toLowerCase() })
+  const user = await User.findOne({ email: { $in: buildEmailLookupCandidates(email) } })
 
   // Always respond with the same message whether or not the account exists —
   // this prevents attackers from using this endpoint to enumerate valid emails.

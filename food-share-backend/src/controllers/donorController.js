@@ -1149,6 +1149,13 @@ export const getMyExchanges = asyncHandler(async (req, res) => {
     }
 
     const exObj = sanitizeExchangeCodes(ex.toObject())
+    const liveVolunteerPhone = ex.volunteer?.phone || ex.courierPhone || ex.volunteerInfo?.phone || ''
+    const liveReceiverPhone = ex.receiver?.phone || ex.receiverInfo?.phone || ''
+    exObj.courierPhone = liveVolunteerPhone
+    exObj.receiverPhone = liveReceiverPhone
+    if (exObj.volunteerInfo) {
+      exObj.volunteerInfo.phone = liveVolunteerPhone
+    }
     exObj.volunteerBaseCoords = volunteerBaseCoords
     exObj.volunteerBaseAddress = volunteerBaseAddress
     exObj.verificationStatus = {

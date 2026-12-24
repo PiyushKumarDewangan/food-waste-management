@@ -318,9 +318,35 @@ function PickupCard({
           <h3 className="text-base sm:text-lg font-bold text-gray-900">
             {getFoodHeading(pickup, 'with_servings_suffix')}
           </h3>
-          <p className="text-xs text-gray-500 mt-0.5">
-            {pickup.donor} · Order #{pickup.orderNo}
-          </p>
+          <div className="flex flex-wrap items-center gap-2 mt-0.5">
+            <p className="text-xs text-gray-500">
+              {pickup.donor} · Order #{pickup.orderNo}
+            </p>
+            {(pickup.donorPhone || pickup.donor?.phone) && (
+              <button
+                type="button"
+                onClick={() => {
+                  const dPhone = pickup.donorPhone || pickup.donor?.phone || ''
+                  if (onOpenPhoneModal) {
+                    onOpenPhoneModal({
+                      isOpen: true,
+                      title: 'Call Donor',
+                      name: pickup.donor || 'Food Donor',
+                      phone: dPhone,
+                      role: 'Donor',
+                    })
+                  } else if (onCopyPhone) {
+                    onCopyPhone(dPhone)
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-[11px] font-semibold text-[#2E7D32] transition-colors cursor-pointer"
+                title="Call or copy donor phone number"
+              >
+                <Phone className="w-3 h-3" />
+                <span>Call Donor</span>
+              </button>
+            )}
+          </div>
           <CombinedItemsBreakdown items={getOrderItems(pickup)} />
         </div>
 
@@ -428,7 +454,7 @@ function PickupCard({
                 <button
                   type="button"
                   onClick={() => {
-                    const cPhone = pickup.courier?.phone || pickup.courierPhone || '+91 98200 44321'
+                    const cPhone = pickup.courier?.phone || pickup.courierPhone || ''
                     const cName = pickup.courier?.name || 'Volunteer Courier'
                     if (onOpenPhoneModal) {
                       onOpenPhoneModal({

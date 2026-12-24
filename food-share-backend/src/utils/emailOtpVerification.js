@@ -17,6 +17,30 @@ export function normalizeEmailKey(email) {
 }
 
 /**
+ * Generates deduplicated email lookup candidates (exact lowercase plus
+ * Gmail/Googlemail canonical form) so login & duplicate checks match whether an
+ * email was saved before or after express-validator normalizeEmail().
+ */
+export function buildEmailLookupCandidates(email) {
+  const exact = normalizeEmailKey(email)
+  if (!exact || !exact.includes('@')) return exact ? [exact] : []
+
+  const candidates = new Set([exact])
+  const atIdx = exact.lastIndexOf('@')
+  const local = exact.slice(0, atIdx)
+  const domain = exact.slice(atIdx + 1)
+
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    const plusIdx = local.indexOf('+')
+    const baseLocal = (plusIdx >= 0 ? local.slice(0, plusIdx) : local).replace(/\./g, '')
+    candidates.add(`${baseLocal}@gmail.com`)
+    candidates.add(`${local}@gmail.com`)
+  }
+
+  return Array.from(candidates)
+}
+
+/**
  * Strips whitespace/prefixes from user-entered OTP strings.
  */
 export function normalizeEmailOtpInput(otp) {

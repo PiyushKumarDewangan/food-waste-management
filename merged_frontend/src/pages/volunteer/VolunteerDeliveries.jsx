@@ -703,7 +703,7 @@ export default function VolunteerDeliveries() {
                     <button
                       type="button"
                       onClick={() => {
-                        const dPhone = currentRun.donor?.phone || currentRun.donation?.donorPhone || '+91 98200 44321'
+                        const dPhone = currentRun.donor?.phone || currentRun.donation?.donorPhone || ''
                         const dName = currentRun.donation?.donorOrganization || currentRun.donor?.fullName || 'Donor Partner'
                         setPhoneModal({
                           isOpen: true,
@@ -723,12 +723,12 @@ export default function VolunteerDeliveries() {
 
                   <div>
                     <h4 className="text-sm font-bold text-gray-900">
-                      {currentRun.donation?.donorOrganization || currentRun.donor?.fullName || 'Green Table Restaurant'}
+                      {currentRun.donation?.donorOrganization || currentRun.donor?.fullName || 'Local Donor'}
                     </h4>
                     <p className="text-xs text-gray-500 mt-0.5">
                       {currentRun.pickupAddress || currentRun.donation?.pickupAddress || currentRun.donor?.address || 'Pickup Location'}
                     </p>
-                    <p className="text-xs text-gray-400 mt-1">Contact: {currentRun.donor?.phone || 'No phone recorded'}</p>
+                    <p className="text-xs text-gray-400 mt-1">Contact: {currentRun.donor?.phone || currentRun.donation?.donorPhone || 'No phone recorded'}</p>
                   </div>
                 </div>
 
@@ -746,7 +746,7 @@ export default function VolunteerDeliveries() {
                     <button
                       type="button"
                       onClick={() => {
-                        const rPhone = currentRun.receiver?.phone || '+91 98201 12345'
+                        const rPhone = currentRun.receiver?.phone || currentRun.receiverPhone || ''
                         const rName = currentRun.receiver?.organizationName || currentRun.receiver?.fullName || 'Receiver Partner'
                         setPhoneModal({
                           isOpen: true,

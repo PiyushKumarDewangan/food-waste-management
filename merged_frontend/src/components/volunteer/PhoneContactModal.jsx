@@ -6,9 +6,12 @@ export default function PhoneContactModal({ isOpen, onClose, title, name, phone,
 
   if (!isOpen) return null
 
-  const displayPhone = phone || '+91 98200 44321'
+  const displayPhone = (phone || '').trim()
+
+  const dialHref = displayPhone ? `tel:${displayPhone.replace(/\s+/g, '')}` : null
 
   const handleCopy = () => {
+    if (!displayPhone) return
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(displayPhone)
     }
@@ -45,21 +48,25 @@ export default function PhoneContactModal({ isOpen, onClose, title, name, phone,
         <div className="mt-4 p-4 rounded-xl bg-gray-50 border border-gray-200 text-center space-y-1.5">
           <p className="text-xs font-bold text-gray-800">{name || 'Contact Person'}</p>
           <p className="text-lg font-mono font-extrabold text-[#2E7D32] tracking-wider select-all">
-            {displayPhone}
+            {displayPhone || 'Phone number unavailable'}
           </p>
           <span className="inline-block text-[10px] text-gray-400 font-medium">
-            Tap button below to copy number
+            {displayPhone ? 'Tap button below to copy number' : 'No phone number on record'}
           </span>
         </div>
 
         {/* Action Buttons */}
         <div className="mt-5 space-y-2">
           <button
+            type="button"
             onClick={handleCopy}
-            className={`w-full py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer ${
-              copied
-                ? 'bg-emerald-600 text-white'
-                : 'bg-[#2E7D32] hover:bg-[#256828] text-white'
+            disabled={!displayPhone}
+            className={`w-full py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-xs ${
+              !displayPhone
+                ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                : copied
+                ? 'bg-emerald-600 text-white cursor-pointer'
+                : 'bg-[#2E7D32] hover:bg-[#256828] text-white cursor-pointer'
             }`}
           >
             {copied ? (
@@ -75,13 +82,15 @@ export default function PhoneContactModal({ isOpen, onClose, title, name, phone,
             )}
           </button>
 
-          <a
-            href={`tel:${displayPhone}`}
-            className="w-full py-2 rounded-xl text-xs font-semibold text-gray-600 hover:text-gray-900 hover:bg-gray-100 flex items-center justify-center gap-1.5 transition-colors"
-          >
-            <Phone className="w-3.5 h-3.5 text-gray-400" />
-            <span>Open in Phone Dialer</span>
-          </a>
+          {dialHref && (
+            <a
+              href={dialHref}
+              className="w-full py-2 rounded-xl text-xs font-semibold text-gray-600 hover:text-gray-900 hover:bg-gray-100 flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Phone className="w-3.5 h-3.5 text-gray-400" />
+              <span>Open in Phone Dialer</span>
+            </a>
+          )}
         </div>
       </div>
     </div>

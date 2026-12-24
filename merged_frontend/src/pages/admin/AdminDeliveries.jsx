@@ -428,13 +428,13 @@ export default function AdminDeliveries() {
               <div className="p-3 bg-gray-50 rounded-xl border border-gray-100">
                 <span className="font-bold text-gray-500 block">Donor Contact:</span>
                 <p className="font-bold text-gray-900">{contactModalData.donor?.name || 'Donor'}</p>
-                <p className="text-gray-600">{contactModalData.donor?.phone || '+91 98200 44321'}</p>
+                <p className="text-gray-600">{contactModalData.donor?.phone || 'Phone number unavailable'}</p>
               </div>
 
               <div className="p-3 bg-gray-50 rounded-xl border border-gray-100">
                 <span className="font-bold text-gray-500 block">Receiver Contact:</span>
                 <p className="font-bold text-gray-900">{contactModalData.receiver?.name || 'Receiver'}</p>
-                <p className="text-gray-600">{contactModalData.receiver?.phone || '+91 98201 12345'}</p>
+                <p className="text-gray-600">{contactModalData.receiver?.phone || 'Phone number unavailable'}</p>
               </div>
 
               {contactModalData.volunteer && (

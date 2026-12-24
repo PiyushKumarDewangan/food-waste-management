@@ -701,7 +701,7 @@ export default function VolunteerDashboard() {
                 <button
                   type="button"
                   onClick={() => {
-                    const donorPhone = activeDelivery.donor?.phone || activeDelivery.donation?.donorPhone || '+91 98200 44321'
+                    const donorPhone = activeDelivery.donor?.phone || activeDelivery.donation?.donorPhone || ''
                     const donorName = activeDelivery.donation?.donorOrganization || activeDelivery.donor?.fullName || 'Donor'
                     setPhoneModal({
                       isOpen: true,
@@ -721,7 +721,7 @@ export default function VolunteerDashboard() {
                 <button
                   type="button"
                   onClick={() => {
-                    const receiverPhone = activeDelivery.receiver?.phone || '+91 98201 12345'
+                    const receiverPhone = activeDelivery.receiver?.phone || activeDelivery.receiverPhone || ''
                     const receiverName = activeDelivery.receiver?.organizationName || activeDelivery.receiver?.fullName || 'Receiver'
                     setPhoneModal({
                       isOpen: true,

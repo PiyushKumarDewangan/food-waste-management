@@ -699,7 +699,7 @@ export default function ReceiverDashboard() {
             isOpen: true,
             title: 'Call Courier',
             name: courier?.name || 'Volunteer Courier',
-            phone: courier?.phone || selectedOrder?.courierPhone || '+91 98200 44321',
+            phone: courier?.phone || selectedOrder?.courierPhone || '',
             role: 'Volunteer Courier',
           })
         }}
