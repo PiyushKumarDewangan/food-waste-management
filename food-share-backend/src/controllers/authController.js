@@ -175,8 +175,9 @@ async function issueRegistrationEmailOtp(req, res, { isResend = false } = {}) {
     expiryMinutes: 5,
   })
 
+  let deliveryResult
   try {
-    await sendEmail({
+    deliveryResult = await sendEmail({
       to: cleanEmail,
       ...emailContent,
       suppressBodyLog: true,
@@ -205,6 +206,7 @@ async function issueRegistrationEmailOtp(req, res, { isResend = false } = {}) {
       200,
       {
         email: cleanEmail,
+        deliveryProvider: deliveryResult?.provider || 'unknown',
         expiresInSeconds: Math.round(EMAIL_OTP_EXPIRY_MS / 1000),
         cooldownSeconds: Math.round(EMAIL_OTP_RESEND_COOLDOWN_MS / 1000),
       },

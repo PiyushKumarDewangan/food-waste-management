@@ -121,11 +121,59 @@ async function sendViaResend({ to, subject, html, text }) {
     throw err
   }
   logger.info(`Email sent via Resend to ${recipients.join(', ')} — id: ${data.id || 'n/a'}`)
-  return data
+  return { ...data, provider: 'resend' }
+}
+
+let cachedBrevoSender = null
+
+function isPlaceholderSenderEmail(email) {
+  const lower = String(email || '').trim().toLowerCase()
+  return !lower || lower.endsWith('@resend.dev') || lower.endsWith('@foodshare.org')
+}
+
+async function resolveBrevoSender() {
+  const candidate = getFallbackCapableSender()
+  if (!isPlaceholderSenderEmail(candidate.email)) {
+    return candidate
+  }
+
+  if (cachedBrevoSender) {
+    return cachedBrevoSender
+  }
+
+  try {
+    const res = await fetch('https://api.brevo.com/v3/senders', {
+      method: 'GET',
+      headers: { 'api-key': env.BREVO_API_KEY },
+      signal: AbortSignal.timeout(10000),
+    })
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}))
+      const senders = Array.isArray(data?.senders) ? data.senders : []
+      const activeSender = senders.find((s) => s?.active && s?.email && !isPlaceholderSenderEmail(s.email))
+      if (activeSender) {
+        cachedBrevoSender = {
+          name: activeSender.name || candidate.name || 'FoodShare',
+          email: String(activeSender.email).trim(),
+        }
+        logger.info(`Auto-selected verified Brevo sender: ${cachedBrevoSender.email}`)
+        return cachedBrevoSender
+      }
+    }
+  } catch (lookupErr) {
+    logger.warn(`Failed to auto-discover Brevo verified sender: ${lookupErr.message}`)
+  }
+
+  const err = new Error(
+    `Brevo sender "${candidate.email}" is an unverified placeholder. Set BREVO_SENDER_EMAIL or SMTP_FROM on the server to your verified Brevo email.`
+  )
+  err.statusCode = 400
+  err.providerDetail = 'Sender is still placeholder; set BREVO_SENDER_EMAIL to your verified Brevo sender'
+  throw err
 }
 
 async function sendViaBrevo({ to, subject, html, text }) {
-  const sender = getFallbackCapableSender()
+  const sender = await resolveBrevoSender()
   const recipients = (Array.isArray(to) ? to : [to]).map((email) => ({ email: String(email).trim() }))
   const response = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
@@ -135,6 +183,7 @@ async function sendViaBrevo({ to, subject, html, text }) {
     },
     body: JSON.stringify({
       sender,
+      replyTo: sender,
       to: recipients,
       subject,
       htmlContent: html,
@@ -152,7 +201,7 @@ async function sendViaBrevo({ to, subject, html, text }) {
     throw err
   }
   logger.info(`Email sent via Brevo to ${recipients.map((r) => r.email).join(', ')} — messageId: ${data.messageId || 'n/a'}`)
-  return data
+  return { ...data, provider: 'brevo' }
 }
 
 async function sendViaSmtp({ to, subject, html, text }) {
@@ -168,7 +217,7 @@ async function sendViaSmtp({ to, subject, html, text }) {
     text,
   })
   logger.info(`Email sent via SMTP to ${to} — messageId: ${info.messageId}`)
-  return info
+  return { ...info, provider: 'smtp' }
 }
 
 /**
@@ -185,8 +234,18 @@ async function sendViaSmtp({ to, subject, html, text }) {
  */
 export async function sendEmail({ to, subject, html, text, suppressBodyLog = false }) {
   const attempts = []
-  if (env.RESEND_API_KEY) attempts.push({ name: 'Resend', fn: () => sendViaResend({ to, subject, html, text }) })
-  if (env.BREVO_API_KEY) attempts.push({ name: 'Brevo', fn: () => sendViaBrevo({ to, subject, html, text }) })
+  const senderEmail = parseSender(env.SMTP_FROM).email.toLowerCase()
+  const preferBrevoFirst =
+    Boolean(env.BREVO_API_KEY) &&
+    (Boolean(env.BREVO_SENDER_EMAIL) || senderEmail.endsWith('@resend.dev') === false)
+
+  if (preferBrevoFirst) {
+    attempts.push({ name: 'Brevo', fn: () => sendViaBrevo({ to, subject, html, text }) })
+    if (env.RESEND_API_KEY) attempts.push({ name: 'Resend', fn: () => sendViaResend({ to, subject, html, text }) })
+  } else {
+    if (env.RESEND_API_KEY) attempts.push({ name: 'Resend', fn: () => sendViaResend({ to, subject, html, text }) })
+    if (env.BREVO_API_KEY) attempts.push({ name: 'Brevo', fn: () => sendViaBrevo({ to, subject, html, text }) })
+  }
   if (env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS) {
     attempts.push({ name: 'SMTP', fn: () => sendViaSmtp({ to, subject, html, text }) })
   }
@@ -204,7 +263,7 @@ export async function sendEmail({ to, subject, html, text, suppressBodyLog = fal
     } else {
       logger.info(`[DEV EMAIL] To: ${to} | Subject: ${subject}\n${text || html}`)
     }
-    return { simulated: true }
+    return { simulated: true, provider: 'simulated' }
   }
 
   let lastError = null
